@@ -1,0 +1,1 @@
+"""SistemAutomata backend package."""

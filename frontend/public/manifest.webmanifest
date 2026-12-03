@@ -1,0 +1,9 @@
+{
+  "name": "SistemAutomata",
+  "short_name": "Automata",
+  "description": "Centro operativo multi-empresa de automatización, notificaciones y agentes IA",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#2563eb"
+}
