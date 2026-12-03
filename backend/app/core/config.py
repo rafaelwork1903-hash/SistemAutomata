@@ -1,1 +1,89 @@
 """Application settings loaded from environment variables."""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _parse_csv(value: str | list[str] | None) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+class Settings(BaseSettings):
+    """Central, typed application configuration (12-factor)."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- Core App ---
+    app_env: str = "development"
+    app_name: str = "SistemAutomata"
+    cors_origins: list[str] = ["http://localhost:3000"]
+    api_port: int = 8000
+
+    # --- Security ---
+    jwt_secret_key: str = "change-me-jwt-secret-key-please-use-32-bytes-min"
+    jwt_algorithm: str = "HS256"
+    jwt_access_token_expire_minutes: int = 30
+    jwt_refresh_token_expire_days: int = 7
+    vault_master_kek: str = "change-me-32-byte-base64-kek"
+
+    # --- Database & Redis ---
+    database_url: str = "postgresql+asyncpg://automata:automata_dev_password@postgres:5432/sistemautomata"
+    alembic_database_url: str = ""  # defaults to database_url when empty
+    db_echo: bool = False
+    redis_url: str = "redis://redis:6379/0"
+
+    # --- Web Push (VAPID) ---
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:admin@sistemautomata.local"
+
+    # --- Multi-LLM providers ---
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+    anthropic_api_key: str = ""
+    ollama_base_url: str = "http://ollama:11434"
+
+    # --- MCP bridge ---
+    mcp_request_timeout_seconds: float = 30.0
+
+    # --- Connectors ---
+    linear_api_url: str = "https://api.linear.app/graphql"
+    github_api_url: str = "https://api.github.com"
+    slack_api_url: str = "https://slack.com/api"
+    gmail_api_url: str = "https://gmail.googleapis.com"
+    odoo_api_timeout_seconds: float = 30.0
+
+    # --- Watchdog ---
+    watchdog_stale_minutes: int = 15
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.lower() == "production"
+
+    @property
+    def sync_database_url(self) -> str:
+        """Alembic runs on the sync driver."""
+        return self.database_url.replace("+asyncpg", "+psycopg2").replace(
+            "postgresql://", "postgresql+psycopg2://"
+        )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Cached settings accessor."""
+    return Settings()
+
+
+settings = get_settings()
+
+__all__ = ["Settings", "_parse_csv", "get_settings", "settings"]

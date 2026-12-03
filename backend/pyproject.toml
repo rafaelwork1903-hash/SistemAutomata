@@ -2,6 +2,9 @@
 requires = ["setuptools>=69.0"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools.packages.find]
+include = ["app*"]
+
 [project]
 name = "sistemautomata-backend"
 version = "0.1.0"
@@ -12,6 +15,7 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
+    "email-validator>=2.2.0",
     "sqlalchemy[asyncio]>=2.0.35",
     "asyncpg>=0.30.0",
     "alembic>=1.14.0",
@@ -40,6 +44,10 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI's dependency-injection idiom uses Depends() in defaults by design.
+"app/api/**" = ["B008"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

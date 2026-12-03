@@ -21,8 +21,44 @@ SistemAutomata/
 └── .env.example
 ```
 
+## Backend (Hito 1A) — qué incluye
+
+- **Multi-tenancy con Postgres RLS:** rol de aplicación no-superusuario (`sistemautomata_app`), políticas `tenant_isolation` en 12 tablas, denegación por defecto y escape de identidad por usuario solo para el flujo de auth (`app.current_org_id` / `app.current_user_id` vía `set_config` txn-local).
+- **Auth JWT** (access/refresh, selección de organización) + **RBAC jerárquico** (OWNER > ADMIN > MEMBER > VIEWER).
+- **Bóveda por tenant:** credenciales de conectores cifradas con AES-256-GCM y clave derivada por organización (HKDF).
+- **Agentes IA:** planificación con LLM, registro de pasos (thought/action/observation), **compuerta Linear** (solo tareas autorizadas) y **HITL**: las herramientas críticas pausan la ejecución hasta la decisión humana.
+- **Motor DAG:** orden topológico, nodos condicionales con poda transitiva, propagación de fallos y plantillas listas.
+- **Conectores:** Linear, GitHub, Slack, Gmail, Odoo (JSON-RPC), HTTP genérico y Web Push VAPID.
+- **Worker ARQ:** ejecución de agentes/flows, reanudación tras aprobación y **watchdog** que poda ejecuciones estancadas.
+
 ## Inicio Rápido
 
 1. Copia `.env.example` a `.env` y completa tus claves locales.
 2. Levanta la infraestructura con `make up`.
-3. Aplica migraciones con `make migrate`.
+3. Aplica migraciones con `make migrate` (usa el rol owner; la API trabaja con el rol RLS).
+4. API en `http://localhost:8000` — docs en `/docs`.
+
+### Comandos
+
+```bash
+make up            # postgres + redis + api + worker + web
+make migrate       # alembic upgrade head (dentro del contenedor api)
+make test          # pytest del backend (requiere DATABASE_URL/ALEMBIC_DATABASE_URL/REDIS_URL)
+make lint          # ruff + eslint
+```
+
+### Variables críticas
+
+- `POSTGRES_*` / `ALEMBIC_DATABASE_URL`: credenciales del **owner** (DDL, migraciones).
+- `APP_DB_USER` / `APP_DB_PASSWORD` + `DATABASE_URL`: rol de **aplicación** sin superusuario; RLS aplicado.
+- `VAULT_MASTER_KEK`: KEK maestra (32 bytes base64) de la bóveda por tenant.
+- `JWT_SECRET_KEY`: usa ≥32 bytes en producción.
+- `OPENAI_API_KEY` / `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OLLAMA_BASE_URL`: capa multi-LLM.
+
+## Desarrollo del backend en local (sin Docker)
+
+```bash
+cd backend
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/uvicorn app.main:app --reload
+```
