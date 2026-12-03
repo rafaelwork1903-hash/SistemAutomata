@@ -29,15 +29,25 @@ async def _notifier_for(org_id: str, user_id: str | None):
     """Notifier adapter executed in its own tenant session per event."""
 
     async def notify(event: str, payload: dict[str, Any]) -> None:
-        async with tenant_session(payload.get("org_id") or org_id) as session:
-            router = NotificationRouter(session, payload.get("org_id") or org_id)
+        target_org = str(payload.get("org_id") or org_id)
+        target_user = user_id or payload.get("user_id")
+        if not target_user:
+            logger.info("Skipping worker notification for %s (no target user_id)", event)
+            return
+        channels = (
+            ["in_app", "push", "slack", "email"]
+            if event == "approval_requested"
+            else ["in_app"]
+        )
+        async with tenant_session(target_org) as session:
+            router = NotificationRouter(session, target_org)
             await router.dispatch(
-                user_id=user_id,
+                user_id=target_user,
                 title=f"Evento de agente: {event}",
                 body=str(payload.get("summary") or payload.get("approval_title") or ""),
                 category="agent",
                 data={"event": event, **payload},
-                channels=["in_app"],
+                channels=channels,
             )
 
     return notify

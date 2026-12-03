@@ -1,5 +1,7 @@
 """Approval service — Human-in-the-Loop gate for agents and workflows."""
 
+from __future__ import annotations
+
 import logging
 import uuid
 from collections.abc import Awaitable, Callable

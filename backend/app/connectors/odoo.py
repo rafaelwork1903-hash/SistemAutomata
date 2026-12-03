@@ -71,7 +71,7 @@ class OdooConnector:
         """Lazily created JSON-RPC HTTP client owned by this connector."""
         if self._client is None:
             self._client = httpx.AsyncClient(
-                timeout=httpx.Timeout(settings.odo_api_timeout_seconds, connect=10.0),
+                timeout=httpx.Timeout(settings.odoo_api_timeout_seconds, connect=10.0),
                 headers={"Content-Type": "application/json", "User-Agent": "SistemAutomata/0.1"},
             )
             self._owns_client = True
@@ -153,15 +153,20 @@ class OdooConnector:
 
 
 def _without_rpc_error(result: ConnectorResult) -> ConnectorResult:
-    """Translate a JSON-RPC ``error`` payload into an ``ok=False`` result."""
+    """Translate a JSON-RPC ``error`` payload into an ``ok=False`` result and unwrap ``result``."""
     payload = result.data
-    if result.ok and isinstance(payload, dict) and payload.get("error"):
-        error = payload["error"]
-        detail = error.get("data") if isinstance(error, dict) and isinstance(error.get("data"), dict) else {}
-        message = str(error.get("message") or detail.get("message") or "JSON-RPC error") if isinstance(error, dict) else str(error)
-        return ConnectorResult(
-            ok=False, data=payload, error=message, status_code=result.status_code
-        )
+    if result.ok and isinstance(payload, dict):
+        if payload.get("error"):
+            error = payload["error"]
+            detail = error.get("data") if isinstance(error, dict) and isinstance(error.get("data"), dict) else {}
+            message = str(error.get("message") or detail.get("message") or "JSON-RPC error") if isinstance(error, dict) else str(error)
+            return ConnectorResult(
+                ok=False, data=payload, error=message, status_code=result.status_code
+            )
+        if "result" in payload:
+            return ConnectorResult(
+                ok=True, data=payload["result"], status_code=result.status_code
+            )
     return result
 
 

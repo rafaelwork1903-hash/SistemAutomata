@@ -167,6 +167,17 @@ class AgentRuntime:
         if not pending or run.status != AgentRunStatus.WAITING_APPROVAL.value:
             raise LLMError("Run is not waiting for approval")
 
+        if approved and run.task_id is not None:
+            task = await self.session.get(Task, run.task_id)
+            if (
+                task is None
+                or task.assignee_type != "agent"
+                or not task.agent_label_authorized
+            ):
+                raise AgentAuthorizationError(
+                    "Task authorization was revoked while waiting for approval"
+                )
+
         tool_name = pending["tool"]
         spec = get_tool(tool_name)
         if approved:

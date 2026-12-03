@@ -4,11 +4,57 @@
 
 ---
 
-## INC-001 — Trabajo de Hito 1A no reflejado en GitHub (2026-12-03)
+## INC-001 — Trabajo no sincronizado o sin verificar en GitHub (2026-12-03)
 
-- **Síntoma:** Se solicitó revisar la implementación del Hito 1A realizada por un agente, pero en `rafaelwork1903-hash/SistemAutomata` solo existía el commit inicial de scaffold (`05cb0d6`), sin ramas nuevas ni Pull Requests.
-- **Causa raíz probable:** El agente no ejecutó `git commit` + `git push` (o trabajó sin verificar que el push llegara al remoto / sin crear PR), ni dejó registro de avance en el repositorio.
+- **Síntoma:** Se solicitó revisar avances antes de que la rama/PR fuera fusionada y documentada en `docs/PROJECT_STATUS.md`.
 - **Regla preventiva obligatoria:**
   1. Ningún agente puede dar una tarea por finalizada sin ejecutar y verificar `git push` (confirmando el commit SHA y la rama remota o URL del PR).
   2. Toda entrega debe actualizar `docs/PROJECT_STATUS.md` con el commit SHA, archivos modificados y resultado exacto de tests/linters.
-  3. Al iniciar cualquier sesión, verificar primero `git fetch --all --prune` y `git log -n 10 --oneline` para confirmar el punto real de partida.
+  3. Al iniciar cualquier sesión, ejecutar primero `git fetch --all --prune && git log -n 10 --oneline`.
+
+---
+
+## INC-002 — Sombreado del builtin `list` en clases de servicio (`TypeError` al importar) (2026-12-03)
+
+- **Síntoma:** `pytest` falló en fase de colección con `TypeError: 'function' object is not subscriptable` en `TaskOrchestrator.agent_runs -> list[AgentRun]` porque la misma clase definía `async def list(...)` sin `from __future__ import annotations`.
+- **Causa raíz:** En Python 3.12 sin evaluación diferida de anotaciones, un método llamado `list` dentro del cuerpo de una clase sombrea el tipo builtin `list` para las anotaciones declaradas más abajo.
+- **Regla preventiva obligatoria:**
+  1. Incluir `from __future__ import annotations` en cualquier módulo de servicio que defina métodos con nombres de builtins (`list`, `dict`, `set`, `type`) o evitar esos nombres (`list_tasks`, `list_approvals`).
+  2. Correr `ruff check . && pytest -v` completo (incluyendo colección de todos los módulos) antes de hacer commit.
+
+---
+
+## INC-003 — Artefactos de build (`*.egg-info/`) subidos a Git y errores de `ruff` en migraciones (2026-12-03)
+
+- **Síntoma:** `backend/sistemautomata_backend.egg-info/` fue commiteado en el PR #1 y `alembic/env.py` + `alembic/versions/0001_initial_schema.py` fallaban `ruff check .` (I001 imports desordenados).
+- **Regla preventiva obligatoria:**
+  1. Revisar siempre `git status` antes de `git add` (nunca usar `git add -A` a ciegas sin inspeccionar).
+  2. Ejecutar `ruff check .` sobre todo `backend/` (incluyendo `alembic/` y `tests/`) y exigir 0 errores antes del push.
+
+---
+
+## INC-004 — Contexto RLS faltante en endpoints públicos/auth y webhooks (2026-12-03)
+
+- **Síntoma:**
+  - En `api/v1/auth.py` (`login` y `refresh`), se consultaba `Membership` sin llamar previamente a `await set_rls_user(session, str(user.id))`.
+  - En `api/v1/webhooks.py`, `linear_webhook` consultaba `Integration` antes de llamar `set_rls_org(session, org_id)`, y `trigger_workflow` no llamaba `set_rls_org` antes de crear `WorkflowRun`.
+- **Causa raíz:** Bajo el rol no-superusuario `sistemautomata_app` con `FORCE ROW LEVEL SECURITY`, cualquier consulta sobre tablas protegidas sin fijar primero `app.current_org_id` o `app.current_user_id` devuelve 0 filas silenciosamente.
+- **Regla preventiva obligatoria:**
+  1. Antes de cualquier consulta o escritura en tablas RLS, invocar siempre `set_rls_org` o `set_rls_user` dentro de la misma transacción.
+  2. En endpoints autenticados, además del RLS de PostgreSQL, filtrar explícitamente por `Model.org_id == context.org_id` (defensa en profundidad).
+
+---
+
+## INC-005 — Brechas de RBAC, revalidación de etiqueta Linear y SSRF (2026-12-03)
+
+- **Síntoma:**
+  - `require_member` en `api/deps.py` apuntaba a `get_tenant_context` (permitiendo a `VIEWER` actuar como `MEMBER`).
+  - `create_integration` / `update_integration` / `delete_integration` no exigían `require_admin`, y `update_integration` validaba nombres en mayúscula del enum en lugar de sus valores (`connected`, `error`, etc.).
+  - `AgentRuntime.resume_run` no revalidaba `task.agent_label_authorized` tras una pausa de aprobación.
+  - `GenericHTTPConnector._validate_url` no bloqueaba `localhost`, `127.0.0.1`, `169.254.169.254` ni rangos privados RFC 1918 (riesgo SSRF).
+  - `OdooConnector` tenía un typo (`settings.odo_api_timeout_seconds` en lugar de `odoo_api_timeout_seconds`) y no desempaquetaba `payload["result"]` de JSON-RPC 2.0.
+  - `api/v1/approvals.py` podía lanzar `UnboundLocalError` si fallaba la reanudación tras registrar la decisión; `workers/arq_worker.py` pasaba `user_id=None` a `NotificationRouter`.
+- **Regla preventiva obligatoria:**
+  1. Verificar RBAC explícito en todo endpoint mutador (`require_member` para operaciones de equipo, `require_admin` para credenciales/integraciones/miembros).
+  2. Revalidar siempre el contrato de etiqueta Linear tanto al iniciar (`start_run`) como al reanudar (`resume_run`).
+  3. Todo conector HTTP genérico o MCP remoto debe validar contra SSRF y todo conector JSON-RPC/GraphQL debe tener tests unitarios de parseo de respuesta y timeouts.

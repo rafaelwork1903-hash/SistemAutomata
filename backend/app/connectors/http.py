@@ -75,12 +75,30 @@ class GenericHTTPConnector(BaseConnector):
 
     @staticmethod
     def _validate_url(url: str) -> None:
-        """Reject anything that is not an absolute http(s) URL."""
+        """Reject non-http(s) URLs and internal/private network hosts (SSRF protection)."""
+        import ipaddress
+
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https"):
             raise ConnectorError("Only absolute http(s) URLs are allowed")
-        if not parsed.netloc:
+        hostname = (parsed.hostname or "").strip().lower()
+        if not hostname:
             raise ConnectorError("URL must include a host")
+        if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local"):
+            raise ConnectorError("Requests to localhost or .local hosts are blocked")
+        try:
+            ip = ipaddress.ip_address(hostname)
+        except ValueError:
+            return
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+        ):
+            raise ConnectorError("Requests to private or internal IP addresses are blocked")
 
 
 __all__ = ["GenericHTTPConnector"]

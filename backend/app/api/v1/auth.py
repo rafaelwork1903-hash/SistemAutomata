@@ -102,6 +102,7 @@ async def login(payload: LoginRequest, session: AsyncSession = Depends(get_db)) 
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account disabled")
 
     user.last_login_at = datetime.now(UTC)
+    await set_rls_user(session, str(user.id))
     membership = await _get_default_membership(session, user.id)
     await session.commit()
 
@@ -122,6 +123,7 @@ async def refresh(payload: RefreshRequest, session: AsyncSession = Depends(get_d
     if user is None or not user.is_active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User inactive or missing")
 
+    await set_rls_user(session, str(user.id))
     membership = await _get_default_membership(session, user.id)
     org_id = str(membership.org_id) if membership else None
     return _issue_tokens(user, org_id, membership.role if membership else None)

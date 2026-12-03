@@ -118,7 +118,7 @@ def require_role(minimum: str | Role):
     return _checker
 
 
-require_member = get_tenant_context
+require_member = require_role(Role.MEMBER)
 require_admin = require_role(Role.ADMIN)
 require_owner = require_role(Role.OWNER)
 
