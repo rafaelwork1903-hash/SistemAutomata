@@ -1,1 +1,72 @@
-"""SQLAlchemy ORM models."""
+"""All ORM models. Importing this package registers every table with Base."""
+
+from app.db.models.agent import AGENT_RUN_STATUSES, AgentRun, AgentRunStatus, AgentRunStep, StepKind
+from app.db.models.approval import APPROVAL_STATUSES, Approval, ApprovalStatus
+from app.db.models.audit import ActorType, AuditLog
+from app.db.models.integration import (
+    PROVIDERS,
+    Integration,
+    IntegrationStatus,
+    Provider,
+    PushSubscription,
+)
+from app.db.models.notification import CHANNELS, Channel, DeliveryStatus, Notification
+from app.db.models.organization import PLAN_NAMES, Membership, Organization, Plan
+from app.db.models.task import (
+    TASK_PRIORITIES,
+    TASK_STATUSES,
+    AssigneeType,
+    Task,
+    TaskPriority,
+    TaskStatus,
+)
+from app.db.models.user import User
+from app.db.models.workflow import (
+    RUN_STATUSES,
+    TRIGGER_TYPES,
+    RunStatus,
+    TriggerType,
+    Workflow,
+    WorkflowRun,
+    WorkflowRunStep,
+)
+
+__all__ = [
+    "AGENT_RUN_STATUSES",
+    "APPROVAL_STATUSES",
+    "CHANNELS",
+    "PLAN_NAMES",
+    "PROVIDERS",
+    "RUN_STATUSES",
+    "TASK_PRIORITIES",
+    "TASK_STATUSES",
+    "TRIGGER_TYPES",
+    "ActorType",
+    "AgentRun",
+    "AgentRunStatus",
+    "AgentRunStep",
+    "Approval",
+    "ApprovalStatus",
+    "AssigneeType",
+    "AuditLog",
+    "Channel",
+    "DeliveryStatus",
+    "Integration",
+    "IntegrationStatus",
+    "Membership",
+    "Notification",
+    "Organization",
+    "Plan",
+    "Provider",
+    "PushSubscription",
+    "RunStatus",
+    "StepKind",
+    "Task",
+    "TaskPriority",
+    "TaskStatus",
+    "TriggerType",
+    "User",
+    "Workflow",
+    "WorkflowRun",
+    "WorkflowRunStep",
+]

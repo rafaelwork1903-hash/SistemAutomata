@@ -19,6 +19,9 @@ logs:
 	docker compose logs -f
 
 migrate:
+	docker compose exec -T api alembic upgrade head
+
+migrate-local:
 	cd backend && alembic upgrade head
 
 test:
