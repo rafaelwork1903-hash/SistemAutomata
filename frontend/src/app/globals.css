@@ -1,3 +1,59 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html {
+    @apply bg-surface text-zinc-100 antialiased;
+  }
+
+  body {
+    @apply min-h-screen font-sans;
+  }
+
+  ::selection {
+    @apply bg-accent/40;
+  }
+
+  /* Thin, unobtrusive scrollbars for the console look */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #3f3f46 transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-zinc-700;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@layer components {
+  .input {
+    @apply w-full rounded-lg border border-line bg-surface-overlay px-3 py-2 text-sm text-zinc-100
+      placeholder:text-zinc-500
+      focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30;
+  }
+
+  .card {
+    @apply rounded-xl border border-line bg-surface-raised shadow-card;
+  }
+
+  .label {
+    @apply mb-1.5 block text-xs font-medium uppercase tracking-wide text-zinc-400;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+}

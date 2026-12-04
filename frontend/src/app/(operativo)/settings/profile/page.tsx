@@ -1,0 +1,153 @@
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import { api } from "@/lib/api-client";
+import { Card } from "@/components/ui/card";
+import type { UserRead } from "@/lib/types";
+import { usePushNotifications } from "@/hooks/usePushNotifications";
+import { Save, RefreshCw, BellRing } from "lucide-react";
+
+export default function SettingsProfilePage() {
+  const push = usePushNotifications();
+  const [user, setUser] = useState<UserRead | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [form, setForm] = useState({ full_name: "" });
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const u = await api.me();
+      setUser(u);
+      setForm({ full_name: u.full_name });
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Error cargando perfil");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    // El backend Hito 1A expone solo lectura de perfil en /auth/me;
+    // este flujo se conectará cuando exista PATCH /api/v1/auth/me.
+    setEditing(false);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <h1 className="text-xl font-bold text-zinc-100">Perfil</h1>
+          <p className="text-zinc-400 text-sm">Tus datos de usuario y preferencias</p>
+        </div>
+        <button
+          onClick={load}
+          className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm hover:bg-surface-overlay"
+        >
+          <RefreshCw className="h-4 w-4" /> Actualizar
+        </button>
+      </div>
+
+      {(error || push.error) && (
+        <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-200">
+          {error || push.error}
+        </div>
+      )}
+
+      {!loading && user && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 max-w-3xl">
+          <Card className="p-6">
+            <div className="flex items-center gap-4 mb-6">
+              <div className="w-16 h-16 rounded-full bg-zinc-800 flex items-center justify-center text-2xl font-bold">
+                {user.full_name?.charAt(0)?.toUpperCase() || "?"}
+              </div>
+              <div>
+                <p className="font-semibold text-zinc-100">{user.full_name}</p>
+                <p className="text-sm text-zinc-400">{user.email}</p>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <p className="text-xs font-medium text-zinc-400 uppercase tracking-wider">
+                  Estado de cuenta
+                </p>
+                <div className="flex items-center gap-2 mt-1">
+                  <span className="w-2 h-2 rounded-full bg-green-500" />
+                  <span className="text-sm text-green-400">Activa</span>
+                </div>
+              </div>
+
+              <div>
+                <p className="text-xs font-medium text-zinc-400 uppercase tracking-wider">
+                  Miembro desde
+                </p>
+                <p className="text-sm text-zinc-300 mt-1">
+                  {new Date(user.created_at).toLocaleDateString("es-ES")}
+                </p>
+              </div>
+
+              <form onSubmit={handleSave} className="space-y-4 mt-6">
+                <div className="space-y-2">
+                  <label className="label">Nombre completo</label>
+                  <input
+                    className="input disabled:opacity-60"
+                    value={form.full_name}
+                    onChange={(e) => setForm({ ...form, full_name: e.target.value })}
+                    disabled={!editing}
+                  />
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="submit"
+                    disabled={!editing}
+                    className="flex items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Save className="h-4 w-4" /> Guardar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditing(!editing)}
+                    className="text-xs text-zinc-400 hover:text-zinc-200 py-1"
+                  >
+                    {editing ? "Cancelar" : "Editar"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </Card>
+
+          <Card className="p-6 space-y-4">
+            <h2 className="text-sm font-semibold text-zinc-200 flex items-center gap-2">
+              <BellRing className="h-4 w-4 text-accent" /> Notificaciones Push (PWA)
+            </h2>
+            <p className="text-sm text-zinc-400">
+              Recibe alertas en tiempo real en tu teléfono o navegador para aprobaciones HITL y
+              eventos críticos.
+            </p>
+            {push.supported ? (
+              <button
+                onClick={push.enabled ? push.unsubscribe : push.register}
+                className="flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white hover:bg-accent-hover"
+              >
+                <BellRing className="h-4 w-4" />
+                {push.enabled ? "Desactivar notificaciones Push" : "Activar notificaciones Push"}
+              </button>
+            ) : (
+              <p className="text-xs text-zinc-500">
+                Tu navegador actual no soporta Web Push.
+              </p>
+            )}
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}

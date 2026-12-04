@@ -1,1 +1,311 @@
-// Shared TypeScript interfaces for Tasks, Workflows, Agents, Approvals and Notifications
+// Shared domain types — mirror of the Hito 1A backend schemas (app/schemas/*)
+
+export type TaskStatus =
+  | "todo"
+  | "in_progress"
+  | "blocked"
+  | "review"
+  | "done"
+  | "cancelled";
+
+export type TaskPriority = "low" | "medium" | "high" | "urgent";
+export type AssigneeType = "human" | "agent";
+export type RunStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "planning"
+  | "queued"
+  | "executing"
+  | "waiting_approval";
+export type ApprovalStatus =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "cancelled";
+export type Role = "VIEWER" | "MEMBER" | "ADMIN" | "OWNER";
+export type Provider =
+  | "linear"
+  | "github"
+  | "slack"
+  | "gmail"
+  | "odoo"
+  | "http"
+  | "webpush"
+  | "mcp";
+
+export interface TokenPair {
+  access_token: string;
+  refresh_token: string;
+  token_type: string;
+  expires_in: number;
+}
+
+export interface UserRead {
+  id: string;
+  email: string;
+  full_name: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface OrganizationRead {
+  id: string;
+  name: string;
+  slug: string;
+  plan: string;
+  is_active: boolean;
+  settings: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface MembershipDetailed {
+  id: string;
+  org_id: string;
+  user_id: string;
+  role: Role;
+  is_default: boolean;
+  user_email?: string | null;
+  user_full_name?: string | null;
+  created_at: string;
+}
+
+export interface Task {
+  id: string;
+  org_id: string;
+  title: string;
+  description: string | null;
+  status: TaskStatus;
+  priority: TaskPriority;
+  assignee_type: AssigneeType;
+  assignee_user_id: string | null;
+  created_by: string | null;
+  linear_issue_id: string | null;
+  linear_team_key: string | null;
+  agent_label_authorized: boolean;
+  metadata: Record<string, unknown>;
+  due_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskList {
+  items: Task[];
+  total: number;
+}
+
+export interface WorkflowNode {
+  id: string;
+  type: string;
+  label: string;
+  config: Record<string, unknown>;
+  position: { x: number; y: number };
+}
+
+export interface WorkflowEdge {
+  source: string;
+  target: string;
+  branch?: string | null;
+}
+
+export interface WorkflowDefinition {
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+}
+
+export interface Workflow {
+  id: string;
+  org_id: string;
+  name: string;
+  description: string | null;
+  definition: WorkflowDefinition;
+  trigger_type: "manual" | "webhook" | "schedule" | "event";
+  is_active: boolean;
+  version: number;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkflowRunStep {
+  id: string;
+  seq: number;
+  node_id: string;
+  node_type: string;
+  status: string;
+  input: Record<string, unknown>;
+  output: Record<string, unknown>;
+  error: string | null;
+  attempt: number;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface WorkflowRun {
+  id: string;
+  workflow_id: string;
+  status: RunStatus;
+  input: Record<string, unknown>;
+  output: Record<string, unknown>;
+  error: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  steps: WorkflowRunStep[];
+}
+
+export interface AgentRunStep {
+  id: string;
+  seq: number;
+  kind: "thought" | "action" | "observation" | "tool_call" | "output";
+  name: string;
+  input: Record<string, unknown>;
+  output: Record<string, unknown>;
+  status: string;
+}
+
+export interface AgentRun {
+  id: string;
+  org_id: string;
+  task_id: string | null;
+  status: RunStatus;
+  provider: string;
+  model: string;
+  system_prompt: string | null;
+  goal: string | null;
+  plan: Record<string, unknown>;
+  output: Record<string, unknown>;
+  error: string | null;
+  token_usage: Record<string, number>;
+  linear_issue_id: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  steps: AgentRunStep[];
+}
+
+export interface AgentRunList {
+  items: AgentRun[];
+  total: number;
+}
+
+export interface Approval {
+  id: string;
+  org_id: string;
+  task_id: string | null;
+  agent_run_id: string | null;
+  requested_by: string | null;
+  title: string;
+  description: string | null;
+  payload: Record<string, unknown>;
+  status: ApprovalStatus;
+  decided_by: string | null;
+  decision_note: string | null;
+  requested_at: string | null;
+  decided_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface ApprovalList {
+  items: Approval[];
+  total: number;
+}
+
+export interface NotificationRead {
+  id: string;
+  org_id: string;
+  user_id: string;
+  channel: "in_app" | "email" | "slack" | "push";
+  category: string;
+  title: string;
+  body: string | null;
+  data: Record<string, unknown>;
+  source_task_id: string | null;
+  delivery_status: string;
+  sent_at: string | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface NotificationList {
+  items: NotificationRead[];
+  total: number;
+  unread: number;
+}
+
+export interface Integration {
+  id: string;
+  org_id: string;
+  provider: Provider;
+  name: string;
+  config: Record<string, unknown>;
+  status: "connected" | "error" | "disabled";
+  last_error: string | null;
+  last_checked_at: string | null;
+  created_at: string;
+  secret_masked: string;
+}
+
+export interface LLMProfile {
+  name: string;
+  provider: string;
+  model: string;
+  temperature: number;
+  max_output_tokens: number;
+  supports_tools: boolean;
+  supports_json_mode: boolean;
+}
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  requires_approval: boolean;
+}
+
+export interface WorkflowTemplate {
+  key: string;
+  name: string;
+  description: string;
+  trigger_type: Workflow["trigger_type"];
+}
+
+export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  todo: "Por hacer",
+  in_progress: "En progreso",
+  blocked: "Bloqueada",
+  review: "En revisión",
+  done: "Hecha",
+  cancelled: "Cancelada",
+};
+
+export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
+  low: "Baja",
+  medium: "Media",
+  high: "Alta",
+  urgent: "Urgente",
+};
+
+export const RUN_STATUS_LABELS: Record<string, string> = {
+  queued: "En cola",
+  pending: "Pendiente",
+  planning: "Planificando",
+  executing: "Ejecutando",
+  running: "Ejecutando",
+  waiting_approval: "Esperando aprobación",
+  succeeded: "Exitoso",
+  failed: "Fallido",
+  cancelled: "Cancelado",
+};
+
+export const ROLE_LABELS: Record<Role, string> = {
+  VIEWER: "Observador",
+  MEMBER: "Miembro",
+  ADMIN: "Administrador",
+  OWNER: "Propietario",
+};

@@ -1,1 +1,292 @@
-// Typed HTTP client for SistemAutomata FastAPI backend
+// Typed HTTP client for SistemAutomata FastAPI backend.
+// Mirrors the Hito 1A API contract: /api/v1/{auth,orgs,tasks,workflows,agents,approvals,notifications,integrations,webhooks,events}
+// Auth: Bearer JWT in access_token; refresh token rotated via /auth/refresh.
+// Tokens live in memory (session) — never localStorage — to keep XSS surface small.
+import type {
+  AgentRun,
+  AgentRunList,
+  Approval,
+  ApprovalList,
+  Integration,
+  LLMProfile,
+  MembershipDetailed,
+  NotificationList,
+  OrganizationRead,
+  Task,
+  TaskList,
+  TokenPair,
+  ToolSpec,
+  UserRead,
+  Workflow,
+  WorkflowRun,
+  WorkflowTemplate,
+} from "./types";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+let accessToken: string | null = null;
+let refreshToken: string | null = null;
+
+export function setTokens(pair: TokenPair) {
+  accessToken = pair.access_token;
+  refreshToken = pair.refresh_token;
+}
+
+export function getTokens() {
+  return { accessToken, refreshToken };
+}
+
+export function clearTokens() {
+  accessToken = null;
+  refreshToken = null;
+}
+
+async function refreshAccessToken(): Promise<string | null> {
+  if (!refreshToken) return null;
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+    if (!res.ok) return null;
+    const pair: TokenPair = await res.json();
+    setTokens(pair);
+    return pair.access_token;
+  } catch {
+    return null;
+  }
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public body?: unknown,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function request<T>(
+  input: string,
+  init: RequestInit = {},
+  retries = 1,
+): Promise<T> {
+  const url = input.startsWith("http") ? input : `${API_BASE}${input}`;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init.headers as Record<string, string>),
+  };
+  if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
+
+  const res = await fetch(url, { ...init, headers });
+
+  // 401 with a refresh token → rotate once and retry the original call.
+  if (res.status === 401 && accessToken && retries > 0) {
+    const rotated = await refreshAccessToken();
+    if (rotated) {
+      return request<T>(input, init, retries - 1);
+    }
+    clearTokens();
+    throw new ApiError(401, "Sesión expirada. Inicia sesión de nuevo.");
+  }
+
+  if (!res.ok) {
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      body = await res.text();
+    }
+    const detail =
+      body && typeof body === "object" && "detail" in body
+        ? (body as { detail?: unknown }).detail
+        : res.statusText;
+    const message =
+      typeof detail === "string"
+        ? detail
+        : detail != null
+          ? JSON.stringify(detail)
+          : res.statusText;
+    throw new ApiError(res.status, message, body);
+  }
+
+  if (res.status === 204) return undefined as T;
+  return res.json();
+}
+
+export const api = {
+  // ---------- auth ----------
+  register: (body: { email: string; password: string; full_name?: string; org_name: string }) =>
+    request<TokenPair>("/api/v1/auth/register", { method: "POST", body: JSON.stringify(body) }),
+  login: (email: string, password: string) =>
+    request<TokenPair>("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  refresh: () => {
+    if (!refreshToken) {
+      return Promise.reject(new ApiError(401, "No hay token de actualización disponible."));
+    }
+    return request<TokenPair>("/api/v1/auth/refresh", {
+      method: "POST",
+      body: JSON.stringify({ refresh_token: refreshToken }),
+    });
+  },
+  me: () => request<UserRead>("/api/v1/auth/me"),
+  myOrganizations: () => request<OrganizationRead[]>("/api/v1/auth/me/orgs"),
+  selectOrganization: (orgId: string) =>
+    request<TokenPair>(
+      `/api/v1/auth/me/select-org?org_id=${encodeURIComponent(orgId)}`,
+      { method: "POST" },
+    ),
+
+  // ---------- organizations ----------
+  createOrganization: (body: { name: string; slug?: string; plan?: string }) =>
+    request<OrganizationRead>("/api/v1/orgs", { method: "POST", body: JSON.stringify(body) }),
+  currentOrganization: () => request<OrganizationRead>("/api/v1/orgs/current"),
+  updateOrganization: (body: {
+    name?: string;
+    plan?: string;
+    settings?: Record<string, unknown>;
+    is_active?: boolean;
+  }) => request<OrganizationRead>("/api/v1/orgs/current", { method: "PATCH", body: JSON.stringify(body) }),
+  listMembers: () => request<MembershipDetailed[]>("/api/v1/orgs/members"),
+  inviteMember: (body: { email: string; role?: string }) =>
+    request<MembershipDetailed>("/api/v1/orgs/members", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateMemberRole: (membershipId: string, role: string) =>
+    request<MembershipDetailed>(`/api/v1/orgs/members/${membershipId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    }),
+  removeMember: (membershipId: string) =>
+    request<void>(`/api/v1/orgs/members/${membershipId}`, { method: "DELETE" }),
+
+  // ---------- tasks ----------
+  listTasks: (params?: Record<string, string>) => {
+    const qs = params ? `?${new URLSearchParams(params).toString()}` : "";
+    return request<TaskList>(`/api/v1/tasks${qs}`);
+  },
+  createTask: (body: Record<string, unknown>) =>
+    request<Task>("/api/v1/tasks", { method: "POST", body: JSON.stringify(body) }),
+  getTask: (id: string) => request<Task>(`/api/v1/tasks/${id}`),
+  updateTask: (id: string, body: Record<string, unknown>) =>
+    request<Task>(`/api/v1/tasks/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteTask: (id: string) => request<void>(`/api/v1/tasks/${id}`, { method: "DELETE" }),
+  authorizeAgent: (taskId: string, authorized: boolean) =>
+    request<Task>(`/api/v1/tasks/${taskId}/authorize-agent?authorized=${authorized}`, {
+      method: "POST",
+    }),
+  notifyAssignee: (taskId: string, channels: string[] = ["in_app"]) => {
+    const qs = new URLSearchParams();
+    channels.forEach((ch) => qs.append("channels", ch));
+    return request<{ dispatched: { channel: string; ok: boolean; detail: string | null }[] }>(
+      `/api/v1/tasks/${taskId}/notify?${qs.toString()}`,
+      { method: "POST" },
+    );
+  },
+
+  // ---------- workflows ----------
+  listTemplates: () => request<WorkflowTemplate[]>("/api/v1/workflows/templates"),
+  createFromTemplate: (key: string) =>
+    request<Workflow>(`/api/v1/workflows/from-template/${encodeURIComponent(key)}`, {
+      method: "POST",
+    }),
+  listWorkflows: () => request<Workflow[]>("/api/v1/workflows"),
+  createWorkflow: (body: Record<string, unknown>) =>
+    request<Workflow>("/api/v1/workflows", { method: "POST", body: JSON.stringify(body) }),
+  getWorkflow: (id: string) => request<Workflow>(`/api/v1/workflows/${id}`),
+  updateWorkflow: (id: string, body: Record<string, unknown>) =>
+    request<Workflow>(`/api/v1/workflows/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteWorkflow: (id: string) => request<void>(`/api/v1/workflows/${id}`, { method: "DELETE" }),
+  startWorkflowRun: (workflowId: string, input: Record<string, unknown> = {}) =>
+    request<WorkflowRun>(`/api/v1/workflows/${workflowId}/runs`, {
+      method: "POST",
+      body: JSON.stringify({ input }),
+    }),
+  listWorkflowRuns: (workflowId: string) =>
+    request<{ items: WorkflowRun[]; total: number }>(`/api/v1/workflows/${workflowId}/runs`),
+  getWorkflowRun: (runId: string) => request<WorkflowRun>(`/api/v1/workflows/runs/${runId}`),
+
+  // ---------- agents ----------
+  listProfiles: () => request<LLMProfile[]>("/api/v1/agents/profiles"),
+  listTools: () => request<ToolSpec[]>("/api/v1/agents/tools"),
+  startAgentRun: (body: {
+    task_id: string;
+    provider?: string;
+    model?: string;
+    system_prompt?: string;
+    goal?: string;
+  }) => request<AgentRun>("/api/v1/agents/runs", { method: "POST", body: JSON.stringify(body) }),
+  listAgentRuns: (params?: Record<string, string>) => {
+    const qs = params ? `?${new URLSearchParams(params).toString()}` : "";
+    return request<AgentRunList>(`/api/v1/agents/runs${qs}`);
+  },
+  getAgentRun: (id: string) => request<AgentRun>(`/api/v1/agents/runs/${id}`),
+  cancelAgentRun: (id: string) =>
+    request<AgentRun>(`/api/v1/agents/runs/${id}/cancel`, { method: "POST" }),
+  recentAgentNotifications: (limit = 10) =>
+    request<Record<string, unknown>[]>(`/api/v1/agents/notifications/recent?limit=${limit}`),
+
+  // ---------- approvals ----------
+  listApprovals: (params?: Record<string, string>) => {
+    const qs = params ? `?${new URLSearchParams(params).toString()}` : "";
+    return request<ApprovalList>(`/api/v1/approvals${qs}`);
+  },
+  createApproval: (body: Record<string, unknown>) =>
+    request<Approval>("/api/v1/approvals", { method: "POST", body: JSON.stringify(body) }),
+  getApproval: (id: string) => request<Approval>(`/api/v1/approvals/${id}`),
+  decideApproval: (id: string, approve: boolean, note?: string) =>
+    request<Approval>(`/api/v1/approvals/${id}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ approve, note }),
+    }),
+
+  // ---------- notifications ----------
+  listNotifications: (params?: Record<string, string>) => {
+    const qs = params ? `?${new URLSearchParams(params).toString()}` : "";
+    return request<NotificationList>(`/api/v1/notifications${qs}`);
+  },
+  markNotificationsRead: (ids: string[] = []) =>
+    request<{ marked: number }>("/api/v1/notifications/read", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
+  subscribePush: (body: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    user_agent?: string;
+  }) =>
+    request<Record<string, unknown>>("/api/v1/notifications/push/subscribe", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteNotification: (id: string) =>
+    request<void>(`/api/v1/notifications/${id}`, { method: "DELETE" }),
+
+  // ---------- integrations ----------
+  listIntegrations: (provider?: string) => {
+    const qs = provider ? `?provider=${encodeURIComponent(provider)}` : "";
+    return request<Integration[]>(`/api/v1/integrations${qs}`);
+  },
+  createIntegration: (body: {
+    provider: string;
+    name: string;
+    config?: Record<string, unknown>;
+    secret?: string;
+  }) => request<Integration>("/api/v1/integrations", { method: "POST", body: JSON.stringify(body) }),
+  testIntegration: (id: string) =>
+    request<{ ok: boolean; detail: string | null; latency_ms: number | null }>(
+      `/api/v1/integrations/${id}/test`,
+      { method: "POST" },
+    ),
+  deleteIntegration: (id: string) =>
+    request<void>(`/api/v1/integrations/${id}`, { method: "DELETE" }),
+};
+
+export { API_BASE };

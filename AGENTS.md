@@ -35,8 +35,9 @@ Un error crítico es completar trabajo local sin subirlo o sin verificar que que
 
 1. Ejecutar validaciones locales:
    - Backend: `cd backend && ruff check . && pytest -v` (cuando existan tests).
-   - Frontend: `cd frontend && npm run lint && npm run typecheck && npm run build`.
-2. Hacer `git add` selectivo (nunca subir `.env`, llaves privadas ni credenciales).
+   - Frontend: consultar [`.agents/skills/frontend-hito-verification/SKILL.md`](.agents/skills/frontend-hito-verification/SKILL.md) y ejecutar `cd frontend && npm run typecheck && npm run lint && npm run build` exigiendo **0 errores y 0 warnings**.
+   - Contratos Frontend ↔ Backend: verificar rutas, query params vs body JSON y schemas directamente contra `backend/app/api/v1/*.py` y `backend/app/schemas/*.py`; nunca dejar hooks o servicios como stubs de 1 línea.
+2. Hacer `git add` selectivo (nunca subir `.env`, llaves privadas, credenciales ni artefactos generados como `*.egg-info/`, `*.tsbuildinfo` o `frontend/next-env.d.ts`).
 3. Hacer `git commit` con mensaje claro siguiendo Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`).
 4. Hacer `git push` a la rama correspondiente (y abrir PR si se trabaja en una rama de feature).
 5. **Verificar explícitamente el push** con `git status` y `git log -n 3 --oneline` (y confirmar que la rama remota refleja el commit).

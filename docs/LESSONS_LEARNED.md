@@ -58,3 +58,17 @@
   1. Verificar RBAC explícito en todo endpoint mutador (`require_member` para operaciones de equipo, `require_admin` para credenciales/integraciones/miembros).
   2. Revalidar siempre el contrato de etiqueta Linear tanto al iniciar (`start_run`) como al reanudar (`resume_run`).
   3. Todo conector HTTP genérico o MCP remoto debe validar contra SSRF y todo conector JSON-RPC/GraphQL debe tener tests unitarios de parseo de respuesta y timeouts.
+
+---
+
+## INC-006 — Errores de contrato API, crashes React/React Flow y lint roto en Hito 1B (2026-12-04)
+
+- **Síntoma:**
+  - `login/page.tsx` y `register/page.tsx` llamaban `setState` incondicionalmente durante el render (`if (authError) setError(authError)`), provocando loop infinito ante cualquier error.
+  - `workflows/page.tsx` invocaba `useReactFlow()` sin `<ReactFlowProvider>` (crash inmediato) y enviaba nodos de React Flow sin mapear a `WorkflowDefinition`.
+  - `api-client.ts` tenía contratos incorrectos frente a FastAPI: `POST /api/v1/auth/select-org` en lugar de `/api/v1/auth/me/select-org?org_id=...`, `refresh` sin `{ refresh_token }`, `authorizeAgent` y `notifyAssignee` enviando JSON body en lugar de query params, y `events/publish` inexistente.
+  - `AuthContext` congelaba los tokens en `useMemo(..., [])`; `Sidebar` fijo (`w-64`) solapaba el contenido por falta de `md:pl-64`; `(operativo)/layout.tsx` carecía de auth guard; `useRealtimeEvents.ts` y `useOrg.ts` quedaron como stubs de 1 línea; `npm run lint` fallaba (`prefer-const` y >30 warnings).
+- **Regla preventiva obligatoria:**
+  1. Consultar siempre el skill `.agents/skills/frontend-hito-verification/SKILL.md` antes de implementar o cerrar cambios en `frontend/`.
+  2. Validar cada método de `api-client.ts` contra la firma real de `backend/app/api/v1/*.py` y `backend/app/schemas/*.py` (distinguir query params de modelos Pydantic).
+  3. Ejecutar `cd frontend && npm run typecheck && npm run lint && npm run build` exigiendo 0 errores y 0 warnings antes de commitear y hacer push.

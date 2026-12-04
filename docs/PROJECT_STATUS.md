@@ -2,9 +2,9 @@
 
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
-**Última actualización:** 2026-12-03  
-**Rama principal:** `main`  
-**Estado general:** **Hito 1A completado, auditado y corregido** (77 pruebas en verde, 0 errores Ruff). Listo para **Hito 1B** (App Web Next.js 15 + PWA Web Push + Editor Visual React Flow) y ampliación opcional de webhooks Slack/GitHub.
+**Última actualización:** 2026-12-04  
+**Rama principal:** `main` (PR de Hito 1B en `feat/hito-1b-frontend`)  
+**Estado general:** **Hito 1A y Hito 1B completados, auditados y corregidos** (Backend: 77 pruebas en verde, 0 errores Ruff; Frontend: `typecheck`, `lint` con 0 errores/warnings y `next build` 15/15 rutas en verde). Listo para merge a `main` y pruebas E2E en vivo / **Fase 2**.
 
 ---
 
@@ -14,7 +14,7 @@
 | :--- | :--- | :--- | :---: |
 | **Fase 0** | Plan maestro, scaffold monorepo y gobernanza de agentes | ✅ Completado | 100% |
 | **Hito 1A** | Backend SaaS multi-tenant, RLS, Vault, conectores, Multi-LLM, MCP, motor DAG, agentes IA, ARQ worker y tests | ✅ Completado (auditado) | 95% |
-| **Hito 1B** | App Web Next.js 15, creador de tareas Humano/IA, aprobaciones, PWA Web Push y editor visual React Flow | ⏳ Pendiente | 0% |
+| **Hito 1B** | App Web Next.js 15, creador de tareas Humano/IA, aprobaciones, PWA Web Push y editor visual React Flow | ✅ Completado (auditado) | 100% |
 | **Fase 2** | Sandbox Docker efímero para Agente Programador, OAuth2 completo, DLQ de webhooks y digests | ⏳ Pendiente | 0% |
 | **Fase 3** | App móvil nativa/Expo opcional (FCM/APNs), SSO/SAML, facturación y OpenTelemetry | ⏳ Pendiente | 0% |
 
@@ -59,19 +59,33 @@
 
 ---
 
-## Checklist — Hito 1B (Siguiente Fase Principal)
+## Checklist — Hito 1B (Completado y Auditado)
 
-- [ ] Cliente API tipado (`frontend/src/lib/api-client.ts`, `types.ts`) y flujo de autenticación/selección de organización (`(auth)/login`, `useOrg`).
-- [ ] Layout principal + navegación + hook SSE en tiempo real (`useRealtimeEvents.ts`) + registro Web Push VAPID (`usePushNotifications.ts`).
-- [ ] Centro de Mando (`/dashboard`) y Gestión de Tareas (`/tasks`) con modal creador **Humano vs Agente IA**.
-- [ ] Bandeja de Aprobaciones Human-in-the-Loop (`/approvals`) y Notificaciones (`/notifications`).
-- [ ] Inspector de Agentes IA (`/agents`) con timeline paso a paso y cancelación.
-- [ ] Estudio Visual de Flujos (`/workflows` y `/workflows/[id]`) con `@xyflow/react` y galería de plantillas.
-- [ ] Hub de Configuración (`/settings/integrations`, `/settings/org`, `/settings/profile`).
+- [x] Cliente API tipado (`frontend/src/lib/api-client.ts`, `types.ts`) y flujo de autenticación/selección de organización (`(auth)/login`, `(auth)/register`, `AuthContext.tsx`, `useOrg.ts`).
+- [x] Layout principal responsivo (`(operativo)/layout.tsx`, `Sidebar.tsx`) con auth guard + hook SSE en tiempo real (`useRealtimeEvents.ts`) + registro Web Push VAPID (`usePushNotifications.ts`).
+- [x] Centro de Mando (`/dashboard`) y Gestión de Tareas (`/tasks`) con modal creador **Humano vs Agente IA** y control de autorización Linear.
+- [x] Bandeja de Aprobaciones Human-in-the-Loop (`/approvals`) y Notificaciones (`/notifications`) con refresco SSE y toggle Web Push.
+- [x] Inspector de Agentes IA (`/agents`) con estado en tiempo real y cancelación.
+- [x] Estudio Visual de Flujos (`/workflows` y `/workflows/[id]`) con `@xyflow/react`, `ReactFlowProvider`, mapeo a `WorkflowDefinition` del backend y galería de plantillas.
+- [x] Hub de Configuración (`/settings/integrations`, `/settings/org`, `/settings/profile`).
+- [~] Pendientes opcionales para Fase 2: endpoint `PATCH /api/v1/auth/me` para edición de perfil, editor de propiedades por nodo en React Flow, vista de detalle `/agents/[id]` con ledger de pasos y tests E2E Playwright/Vitest.
 
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-04 — Auditoría, Corrección y Cierre de Hito 1B (`feat/hito-1b-frontend`, Antigravity)
+- **Contexto:** Revisión exhaustiva del trabajo de Hito 1B (`frontend/`) y creación de skill preventiva `.agents/skills/frontend-hito-verification/SKILL.md`.
+- **Errores detectados y corregidos:**
+  1. Loop infinito de render en `(auth)/login/page.tsx` y `(auth)/register/page.tsx` (`if (authError) setError(authError)` durante el render).
+  2. Crash fatal en `(operativo)/workflows/page.tsx`: `useReactFlow()` llamado sin `<ReactFlowProvider>`, estado duplicado de nodos/aristas y payload incompatible con `WorkflowDefinition` del backend.
+  3. Desajustes de contrato en `api-client.ts`: `selectOrganization` (`/api/v1/auth/me/select-org?org_id=...`), `refresh` (envío de `{ refresh_token }`), `authorizeAgent` y `notifyAssignee` como query params, y eliminación del endpoint inexistente `events/publish`.
+  4. `AuthContext.tsx`: tokens reactivos en `useState` (antes congelados en `useMemo(..., [])`) y carga de organización activa vía `api.currentOrganization()`.
+  5. `(operativo)/layout.tsx` y `Sidebar.tsx`: offset `md:pl-64` para evitar solapamiento, drawer móvil, auth guard con redirect a `/login`, enlaces a `/settings/{integrations,org,profile}` y logout con redirect.
+  6. Hooks implementados: `useRealtimeEvents.ts` (SSE autenticado con `fetch` + `ReadableStream`), `useOrg.ts` y endurecimiento de `usePushNotifications.ts` (`/sw.js`, sin auto-prompt al montar, validación de `NEXT_PUBLIC_VAPID_PUBLIC_KEY`).
+  7. Correcciones en páginas: conteo real de prioridades en `dashboard`, modal de autorización/revocación en `tasks`, redirect tras eliminar en `workflows/[id]`, inputs bloqueados fuera de edición en `settings/org`, eliminación de `let setRefreshKeyDummy` (error ESLint) en `settings/profile`, limpieza de directorios vacíos y `.gitignore` (`*.tsbuildinfo`, `frontend/next-env.d.ts`).
+- **Pruebas:** `npm run typecheck` (0 errores), `npm run lint` (0 errores, 0 warnings), `npm run build` (15/15 rutas compiladas).
+- **Siguiente paso recomendado:** Mergear `feat/hito-1b-frontend` en `main`, levantar `docker-compose` para prueba E2E en vivo y arrancar Fase 2.
 
 ### 2026-12-03 — Auditoría y Corrección de Hito 1A (Antigravity)
 - **Contexto:** Revisión exhaustiva del PR #1 (`d7fe99b`, merge `50528af`) que implementó el backend del Hito 1A.
