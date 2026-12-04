@@ -12,16 +12,18 @@ env/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+*.egg-info/
 
 # Node / Next.js
 node_modules/
 frontend/.next/
 frontend/out/
 frontend/dist/
+frontend/next-env.d.ts
 npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*
-.tsbuildinfo
+*.tsbuildinfo
 
 # Environment & secrets
 .env
