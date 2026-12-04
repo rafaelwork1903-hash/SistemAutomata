@@ -10,6 +10,8 @@ description: >-
 
 # Verificación de Frontend — SistemAutomata
 
+> **Prerrequisito obligatorio:** Antes de implementar o modificar cualquier código de frontend (HTML, CSS, componentes React/Next.js o JS de cliente), **DEBES activar y seguir la skill `modern-web-guidance` (`/modern-web-guidance`)** según la regla establecida en `AGENTS.md`.
+
 Usa este runbook para evitar los errores recurrentes detectados en la auditoría del Hito 1B.
 
 ## 1. Contrato API Frontend ↔ Backend (FastAPI)
