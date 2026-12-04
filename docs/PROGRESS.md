@@ -9,7 +9,8 @@
 | Rama | Estado | Contenido |
 | :--- | :--- | :--- |
 | `main` | Base inicial (`05cb0d6`) | Scaffold inicial del monorepo |
-| `dsh-403a5583-f7de` | Rama activa de desarrollo | Hito 1A (backend) + Hito 1B (frontend auditado y corregido) + reglas/skills/documentación |
+| `dsh-403a5583-f7de` | Rama de trabajo previa | Hito 1A (backend) + commits iniciales de Hito 1B |
+| `feat/hito-1b-frontend` | Rama lista para PR en GitHub | Hito 1A + Hito 1B (frontend auditado y corregido) + reglas (`AGENTS.md`), skill y `docs/PROGRESS.md` |
 
 ---
 
