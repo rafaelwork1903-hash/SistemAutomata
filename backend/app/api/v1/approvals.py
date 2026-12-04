@@ -112,6 +112,7 @@ async def decide_approval(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - resume failures shouldn't lose the decision
         logger.warning("Agent resume after approval %s failed: %s", approval_id, exc)
+        approval = await _service(context).get(approval_id)
     return ApprovalRead.from_approval(approval)
 
 

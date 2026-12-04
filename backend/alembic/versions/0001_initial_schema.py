@@ -9,7 +9,6 @@ import os
 from collections.abc import Sequence
 
 from alembic import op
-
 from app.db import rls
 from app.db.base import Base
 

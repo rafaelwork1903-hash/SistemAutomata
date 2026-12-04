@@ -36,6 +36,7 @@ async def trigger_workflow(token: str, request: Request, session: AsyncSession =
     except ValueError:
         payload = {}
 
+    await set_rls_org(session, workflow.org_id)
     run = WorkflowRun(
         org_id=workflow.org_id,
         workflow_id=workflow.id,
@@ -66,7 +67,7 @@ async def trigger_workflow(token: str, request: Request, session: AsyncSession =
 
 @router.post("/linear", status_code=status.HTTP_202_ACCEPTED)
 async def linear_webhook(request: Request, session: AsyncSession = Depends(get_db)) -> dict:
-    """Linear webhook: sync issue state changes onto linked tasks.
+    """Linear webhook: sync issue state & AI-label authorization onto linked tasks.
 
     The org is resolved from the ``X-SistemAutomata-Org`` header (configured
     in the Linear webhook settings) and verified with the org's Linear
@@ -80,6 +81,7 @@ async def linear_webhook(request: Request, session: AsyncSession = Depends(get_d
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid org header") from exc
 
+    await set_rls_org(session, org_id)
     integration = (
         await session.execute(
             select(Integration).where(
@@ -105,23 +107,38 @@ async def linear_webhook(request: Request, session: AsyncSession = Depends(get_d
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON") from exc
 
-    issue = (payload.get("data") or {})
+    issue = payload.get("data") or {}
     issue_id = str(issue.get("id") or "")
     if not issue_id:
         return {"processed": 0}
 
-    await set_rls_org(session, org_id)
     tasks = (
         await session.execute(select(Task).where(Task.linear_issue_id == issue_id, Task.org_id == org_id))
     ).scalars().all()
     updated = 0
-    state_name = str((payload.get("data") or {}).get("state", {}).get("name", "")).lower()
+    state_name = str(issue.get("state", {}).get("name", "")).lower()
     mapping = {"done": "done", "completed": "done", "canceled": "cancelled", "cancelled": "cancelled"}
+    ai_label_name = str((integration.config or {}).get("ai_label", "ai-agent")).lower()
+    raw_labels = issue.get("labels")
+    has_labels_payload = isinstance(raw_labels, list)
+    label_names = (
+        {str(lbl.get("name", "")).lower() for lbl in raw_labels if isinstance(lbl, dict)}
+        if has_labels_payload
+        else set()
+    )
     for task in tasks:
+        changed = False
         if state_name in mapping:
             task.status = mapping[state_name]
             if mapping[state_name] == "done" and task.completed_at is None:
                 task.completed_at = datetime.now(UTC)
+            changed = True
+        if has_labels_payload:
+            authorized = ai_label_name in label_names
+            if task.agent_label_authorized != authorized:
+                task.agent_label_authorized = authorized
+                changed = True
+        if changed:
             updated += 1
     await session.commit()
     return {"processed": updated}

@@ -70,4 +70,4 @@ Antes de agregar o modificar llamadas en `frontend/src/lib/api-client.ts`, verif
    npm run build
    ```
 4. Revisar `git status` para asegurar que no hay archivos generados sin ignorar (`*.tsbuildinfo`, `next-env.d.ts`).
-5. Actualizar `docs/PROGRESS.md` con el avance, verificaciones y pendientes.
+5. Actualizar `docs/PROJECT_STATUS.md` (y `docs/LESSONS_LEARNED.md` si se detectaron nuevos errores) con el avance, verificaciones y pendientes.

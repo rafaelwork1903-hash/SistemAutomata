@@ -118,7 +118,7 @@ async def list_agent_runs(
     limit: int = Query(default=25, ge=1, le=100),
     context: TenantContext = Depends(get_tenant_context),
 ) -> AgentRunList:
-    conditions = []
+    conditions = [AgentRun.org_id == context.org_id]
     if status_filter:
         conditions.append(AgentRun.status == status_filter)
     total = (
@@ -140,7 +140,7 @@ async def list_agent_runs(
 @router.get("/runs/{run_id}", response_model=AgentRunRead)
 async def get_agent_run(run_id: uuid.UUID, context: TenantContext = Depends(get_tenant_context)) -> AgentRunRead:
     run = await context.session.get(AgentRun, run_id)
-    if run is None:
+    if run is None or run.org_id != context.org_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent run not found")
     steps = await _load_steps(context, [run.id])
     return AgentRunRead.from_run(run, steps=steps.get(run.id, []))
@@ -149,7 +149,7 @@ async def get_agent_run(run_id: uuid.UUID, context: TenantContext = Depends(get_
 @router.post("/runs/{run_id}/cancel", response_model=AgentRunRead)
 async def cancel_agent_run(run_id: uuid.UUID, context: TenantContext = Depends(get_tenant_context)) -> AgentRunRead:
     run = await context.session.get(AgentRun, run_id)
-    if run is None:
+    if run is None or run.org_id != context.org_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent run not found")
     if run.status in (AgentRunStatus.SUCCEEDED.value, AgentRunStatus.FAILED.value, AgentRunStatus.CANCELLED.value):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Run already {run.status}")
@@ -166,7 +166,11 @@ async def recent_agent_notifications(
 ) -> list[dict]:
     result = await context.session.execute(
         select(Notification)
-        .where(Notification.category == "agent")
+        .where(
+            Notification.org_id == context.org_id,
+            Notification.user_id == context.user_id,
+            Notification.category == "agent",
+        )
         .order_by(Notification.created_at.desc())
         .limit(limit)
     )

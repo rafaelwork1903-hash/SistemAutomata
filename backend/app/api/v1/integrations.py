@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 
-from app.api.deps import TenantContext, get_tenant_context
+from app.api.deps import TenantContext, get_tenant_context, require_admin
 from app.connectors import ConnectorContext, ConnectorError, get_connector
 from app.core.crypto import encrypt_secret
 from app.db.models import PROVIDERS, Integration, IntegrationStatus
@@ -31,7 +31,7 @@ async def list_integrations(
 @router.post("", response_model=IntegrationRead, status_code=status.HTTP_201_CREATED)
 async def create_integration(
     payload: IntegrationCreate,
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_admin),
 ) -> IntegrationRead:
     if payload.provider not in PROVIDERS:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unknown provider")
@@ -62,7 +62,7 @@ async def create_integration(
 async def update_integration(
     integration_id: uuid.UUID,
     payload: IntegrationUpdate,
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_admin),
 ) -> IntegrationRead:
     integration = await context.session.get(Integration, integration_id)
     if integration is None or integration.org_id != context.org_id:
@@ -72,16 +72,18 @@ async def update_integration(
     if payload.secret is not None:
         integration.secret_envelope = encrypt_secret(str(context.org_id), payload.secret)
     if payload.status is not None:
-        if payload.status not in IntegrationStatus.__members__:
+        normalized_status = payload.status.lower()
+        valid_statuses = {item.value for item in IntegrationStatus}
+        if normalized_status not in valid_statuses:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unknown status")
-        integration.status = payload.status.lower()
+        integration.status = normalized_status
     return IntegrationRead.from_integration(integration)
 
 
 @router.delete("/{integration_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_integration(
     integration_id: uuid.UUID,
-    context: TenantContext = Depends(get_tenant_context),
+    context: TenantContext = Depends(require_admin),
 ) -> None:
     integration = await context.session.get(Integration, integration_id)
     if integration is None or integration.org_id != context.org_id:

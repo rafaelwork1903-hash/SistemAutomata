@@ -1,5 +1,7 @@
 """Task orchestrator — task lifecycle, agent assignment and Linear sync."""
 
+from __future__ import annotations
+
 import logging
 import uuid
 from datetime import UTC, datetime
