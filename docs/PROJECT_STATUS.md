@@ -75,7 +75,7 @@
 ## Bitácora de Avances (Delivery Log)
 
 ### 2026-12-04 — Auditoría, Corrección y Cierre de Hito 1B (`feat/hito-1b-frontend`, Antigravity)
-- **Contexto:** Revisión exhaustiva del trabajo de Hito 1B (`frontend/`) y creación de skill preventiva `.agents/skills/frontend-hito-verification/SKILL.md`.
+- **Contexto:** Revisión exhaustiva del trabajo de Hito 1B (`frontend/`), creación de skill preventiva `.agents/skills/frontend-hito-verification/SKILL.md` y regla obligatoria en `AGENTS.md` exigiendo el uso de la skill `modern-web-guidance` (`/modern-web-guidance`) en cualquier trabajo de frontend.
 - **Errores detectados y corregidos:**
   1. Loop infinito de render en `(auth)/login/page.tsx` y `(auth)/register/page.tsx` (`if (authError) setError(authError)` durante el render).
   2. Crash fatal en `(operativo)/workflows/page.tsx`: `useReactFlow()` llamado sin `<ReactFlowProvider>`, estado duplicado de nodos/aristas y payload incompatible con `WorkflowDefinition` del backend.
