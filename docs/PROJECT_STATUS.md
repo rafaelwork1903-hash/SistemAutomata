@@ -96,7 +96,7 @@
   - Modificados: `backend/app/core/config.py`, `.env.example`, `backend/app/services/__init__.py`, `backend/app/connectors/{__init__.py,github.py,odoo.py}`, `backend/app/ai/{tool_registry.py,agent_runtime.py}`, `backend/app/services/{approval_service.py,task_orchestrator.py}`, `backend/app/workflows/node_executors.py`, `backend/app/workers/arq_worker.py`, `backend/app/api/v1/{agents.py,approvals.py,integrations.py,webhooks.py,workflows.py}`.
 - **Pruebas:**
   - Local (`backend/.venv` Python 3.12 via `uv`): `ruff check .` (**0 errores**), `pytest tests/unit -v` (**66 passed** = 56 previos + 10 nuevos), `pytest tests/integration --collect-only` (**25 tests coleccionados**), imports de `app.main` y `app.workers.arq_worker` en verde.
-  - Remoto: los 25 tests de integración/RLS contra PostgreSQL 16 + Redis 7 quedan configurados para ejecutarse automáticamente en GitHub Actions (`.github/workflows/ci.yml`) al no existir Docker/Postgres/Redis locales en la máquina actual.
+  - Remoto: los 25 tests de integración/RLS contra PostgreSQL 16 + Redis 7 quedan configurados para ejecutarse automáticamente en GitHub Actions (`.github/workflows/ci.yml`, actualizado a `actions/checkout@v6` para soporte SHA-256) al no existir Docker/Postgres/Redis locales en la máquina actual.
 - **Siguiente paso recomendado:** Verificar ejecución verde de GitHub Actions CI en `feat/hito-1c-backend-operational`, fusionar PR A a `main` y ejecutar **Hito 1C (PR B — Frontend UX + E2E)**.
 
 ### 2026-12-04 — Auditoría, Corrección y Cierre de Hito 1B (`feat/hito-1b-frontend`, Antigravity)
