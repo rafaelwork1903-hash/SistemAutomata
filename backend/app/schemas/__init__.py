@@ -13,6 +13,7 @@ from app.schemas.auth import (
     RegisterRequest,
     TokenPair,
     UserRead,
+    UserUpdate,
 )
 from app.schemas.integration import (
     IntegrationCreate,
@@ -97,6 +98,7 @@ __all__ = [
     "TaskUpdate",
     "TokenPair",
     "UserRead",
+    "UserUpdate",
     "WorkflowCreate",
     "WorkflowDefinition",
     "WorkflowEdge",

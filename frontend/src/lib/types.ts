@@ -166,6 +166,7 @@ export interface AgentRunStep {
   input: Record<string, unknown>;
   output: Record<string, unknown>;
   status: string;
+  error: string | null;
 }
 
 export interface AgentRun {
@@ -266,6 +267,7 @@ export interface ToolSpec {
   description: string;
   parameters: Record<string, unknown>;
   requires_approval: boolean;
+  risk_level?: "READ" | "WRITE_SOFT" | "WRITE_CRITICAL";
 }
 
 export interface WorkflowTemplate {

@@ -4,7 +4,7 @@
 
 **Última actualización:** 2026-12-09  
 **Rama principal:** `main` (`5495783`, PR #4 de Hito 1C PR A mergeado)  
-**Estado general:** **Hito 1A, Hito 1B y Hito 1C (PR A — Backend Operativo) completados y mergeados en `main`** (CI activo en `.github/workflows/ci.yml`). **Siguiente tarea activa en cola:** **Hito 1C (PR B — Cierre UX Frontend)** en rama `feat/hito-1c-frontend-ux`.
+**Estado general:** **Hito 1A, Hito 1B y Hito 1C (PR A — Backend Operativo) completados y mergeados en `main`** (CI activo en `.github/workflows/ci.yml`). **Hito 1C (PR B — Cierre UX Frontend) completado en `feat/hito-1c-frontend-ux`** — pendiente de merge a `main`.
 
 ---
 
@@ -16,7 +16,7 @@
 | **Hito 1A** | Backend SaaS multi-tenant, RLS, Vault, conectores, Multi-LLM, MCP, motor DAG, agentes IA, ARQ worker y tests | ✅ Completado (100% operativo) | 100% |
 | **Hito 1B** | App Web Next.js 15, creador de tareas Humano/IA, aprobaciones, PWA Web Push y editor visual React Flow | ✅ Completado (auditado) | 100% |
 | **Hito 1C (PR A)** | Backend operativo E2E: `OrgToolExecutor` real + MCP, `RiskLevel`, webhooks Slack/GitHub, SSE, `AuditLog`, CI | ✅ Completado (PR #4 mergeado) | 100% |
-| **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | 📋 En cola (próxima tarea) | 0% |
+| **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | ✅ Completado | 100% |
 | **Fase 2** | Sandbox Docker efímero para Agente Programador, OAuth2 completo, DLQ de webhooks y digests | ⏳ Pendiente | 0% |
 | **Fase 3** | App móvil nativa/Expo opcional (FCM/APNs), SSO/SAML, facturación y OpenTelemetry | ⏳ Pendiente | 0% |
 
@@ -80,23 +80,23 @@
 > **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (especialmente `INC-006` e `INC-008`), `.agents/skills/frontend-hito-verification/SKILL.md` y aplicar `/modern-web-guidance` en todo cambio de `frontend/`.
 
 ### Parte A — Backend (ajustes mínimos para soportar la UI)
-- [ ] `backend/app/schemas/auth.py` y `backend/app/schemas/__init__.py` — Crear y exportar `UserUpdate(BaseModel)` con `full_name: str = Field(min_length=1, max_length=200)`.
-- [ ] `backend/app/api/v1/auth.py` — Añadir `PATCH /api/v1/auth/me` (`response_model=UserRead`, `Depends(get_tenant_context)`): actualizar `user.full_name = payload.full_name.strip()`, registrar `record_audit(..., action="user.profile_updated", resource_type="user", resource_id=user.id)` y devolver `UserRead.model_validate(user)`.
-- [ ] `backend/app/api/v1/notifications.py` — Añadir `POST /api/v1/notifications/test` (`status_code=202`, `Depends(get_tenant_context)`, query param `channels: list[str] = Query(default=["in_app", "push"])`): enviar notificación de prueba a `context.user_id` vía `NotificationRouter` y devolver `{"dispatched": [{"channel", "ok", "detail"}]}`.
-- [ ] `backend/tests/integration/test_hito1c_e2e.py` — Añadir test de integración cubriendo `PATCH /api/v1/auth/me` y `POST /api/v1/notifications/test`.
+- [x] `backend/app/schemas/auth.py` y `backend/app/schemas/__init__.py` — Crear y exportar `UserUpdate(BaseModel)` con `full_name: str = Field(min_length=1, max_length=200)`.
+- [x] `backend/app/api/v1/auth.py` — Añadir `PATCH /api/v1/auth/me` (`response_model=UserRead`, `Depends(get_tenant_context)`): actualizar `user.full_name = payload.full_name.strip()`, registrar `record_audit(..., action="user.profile_updated", resource_type="user", resource_id=user.id)` y devolver `UserRead.model_validate(user)`.
+- [x] `backend/app/api/v1/notifications.py` — Añadir `POST /api/v1/notifications/test` (`status_code=202`, `Depends(get_tenant_context)`, query param `channels: list[str] = Query(default=["in_app", "push"])`): enviar notificación de prueba a `context.user_id` vía `NotificationRouter` y devolver `{"dispatched": [{"channel", "ok", "detail"}]}`.
+- [x] `backend/tests/integration/test_hito1c_e2e.py` — Añadir test de integración cubriendo `PATCH /api/v1/auth/me` y `POST /api/v1/notifications/test`.
 
 ### Parte B — Frontend (`frontend/`)
-- [ ] `frontend/src/lib/types.ts` — Añadir `risk_level?: "READ" | "WRITE_SOFT" | "WRITE_CRITICAL"` a `ToolSpec`.
-- [ ] `frontend/src/lib/api-client.ts` — Añadir `updateMe(body: { full_name: string })` (`PATCH /api/v1/auth/me`) y `sendTestNotification(channels?: string[])` (`POST /api/v1/notifications/test?channels=...` con `URLSearchParams.append`).
-- [ ] `frontend/src/app/(operativo)/tasks/page.tsx` — En tareas con `assignee_type === "agent" && agent_label_authorized`, añadir botón **"Ejecutar agente"** (modal ligero con perfiles desde `api.listProfiles()` + `api.startAgentRun(...)` y enlace al run `/agents/${run.id}`) + refresco SSE (`useRealtimeEvents` para `task.*`).
-- [ ] `frontend/src/app/(operativo)/agents/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/agents/[id]/page.tsx` — Enlazar cada corrida a `/agents/${r.id}`; en el detalle mostrar metadatos (`status`, `provider`, `model`, `goal`, `token_usage`, `linear_issue_id`, `error`), botón Cancelar si sigue activo, `output.summary`, refresco SSE (`agent.*`) y **ledger paso a paso (`steps` ordenados por `seq`)** con `kind`, `name`, `status`, `input` y `output`.
-- [ ] `frontend/src/app/(operativo)/settings/profile/page.tsx` — Conectar `handleSave` a `api.updateMe({ full_name })` con feedback de éxito/error, y añadir selector de canales + botón **"Enviar notificación de prueba"** llamando a `api.sendTestNotification(...)` mostrando resultado por canal.
-- [ ] `frontend/src/app/(operativo)/workflows/[id]/page.tsx` — Al pulsar una ejecución reciente, cargar y mostrar sus `steps` vía `api.getWorkflowRun(run.id)`; añadir editor de propiedades por nodo (`label` y `config` JSON validado) guardando con `api.updateWorkflow(workflowId, { definition })`.
+- [x] `frontend/src/lib/types.ts` — Añadir `risk_level?: "READ" | "WRITE_SOFT" | "WRITE_CRITICAL"` a `ToolSpec`.
+- [x] `frontend/src/lib/api-client.ts` — Añadir `updateMe(body: { full_name: string })` (`PATCH /api/v1/auth/me`) y `sendTestNotification(channels?: string[])` (`POST /api/v1/notifications/test?channels=...` con `URLSearchParams.append`).
+- [x] `frontend/src/app/(operativo)/tasks/page.tsx` — En tareas con `assignee_type === "agent" && agent_label_authorized`, añadir botón **"Ejecutar agente"** (modal ligero con perfiles desde `api.listProfiles()` + `api.startAgentRun(...)` y enlace al run `/agents/${run.id}`) + refresco SSE (`useRealtimeEvents` para `task.*`).
+- [x] `frontend/src/app/(operativo)/agents/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/agents/[id]/page.tsx` — Enlazar cada corrida a `/agents/${r.id}`; en el detalle mostrar metadatos (`status`, `provider`, `model`, `goal`, `token_usage`, `linear_issue_id`, `error`), botón Cancelar si sigue activo, `output.summary`, refresco SSE (`agent.*`) y **ledger paso a paso (`steps` ordenados por `seq`)** con `kind`, `name`, `status`, `input` y `output`.
+- [x] `frontend/src/app/(operativo)/settings/profile/page.tsx` — Conectar `handleSave` a `api.updateMe({ full_name })` con feedback de éxito/error, y añadir selector de canales + botón **"Enviar notificación de prueba"** llamando a `api.sendTestNotification(...)` mostrando resultado por canal.
+- [x] `frontend/src/app/(operativo)/workflows/[id]/page.tsx` — Al pulsar una ejecución reciente, cargar y mostrar sus `steps` vía `api.getWorkflowRun(run.id)`; añadir editor de propiedades por nodo (`label` y `config` JSON validado) guardando con `api.updateWorkflow(workflowId, { definition })`.
 
 ### Criterios de aceptación y verificación obligatoria
-- [ ] Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**.
-- [ ] Frontend: `cd frontend && npm ci && npm run typecheck && npm run lint && npm run build` → **0 errores y 0 warnings**.
-- [ ] Documentación: marcar estos ítems `[x]` en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `docs/LESSONS_LEARNED.md` si aplica.
+- [x] Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**.
+- [x] Frontend: `cd frontend && npm ci && npm run typecheck && npm run lint && npm run build` → **0 errores y 0 warnings** (15/15 rutas compiladas).
+- [x] Documentación: marcar estos ítems `[x]` en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `docs/LESSONS_LEARNED.md` si aplica.
 - [ ] GitHub: commit Conventional Commits en `feat/hito-1c-frontend-ux`, `git push -u origin feat/hito-1c-frontend-ux` y abrir PR contra `main` verificando CI verde.
 
 ---
@@ -110,7 +110,7 @@
 - [x] Inspector de Agentes IA (`/agents`) con estado en tiempo real y cancelación.
 - [x] Estudio Visual de Flujos (`/workflows` y `/workflows/[id]`) con `@xyflow/react`, `ReactFlowProvider`, mapeo a `WorkflowDefinition` del backend y galería de plantillas.
 - [x] Hub de Configuración (`/settings/integrations`, `/settings/org`, `/settings/profile`).
-- [~] Pendientes opcionales para Fase 2: endpoint `PATCH /api/v1/auth/me` para edición de perfil, editor de propiedades por nodo en React Flow, vista de detalle `/agents/[id]` con ledger de pasos y tests E2E Playwright/Vitest.
+- [~] Pendientes opcionales para Fase 2: tests E2E Playwright/Vitest.
 
 ---
 
@@ -163,3 +163,14 @@
 
 ### 2026-12-03 — Scaffold Inicial del Monorepo (`05cb0d6`, Antigravity)
 - **Acción:** Creación de la estructura base (112 archivos) y push inicial a `main`.
+
+### 2026-12-09 — Hito 1C (PR B): Cierre UX Frontend (`feat/hito-1c-frontend-ux`, lead)
+- **Contexto:** Cierre de la experiencia de usuario del frontend para el Hito 1C, conectando la UI existente de Hito 1B con los nuevos endpoints de backend (`PATCH /api/v1/auth/me`, `POST /api/v1/notifications/test`) y completando los flujos de ejecución de agentes, detalle de corridas, perfil con notificación de prueba e inspector/editor de workflows.
+- **Archivos creados/modificados:**
+  - Nuevos: `frontend/src/app/(operativo)/agents/[id]/page.tsx` (detalle de corrida de agente con ledger paso a paso).
+  - Modificados (backend): `backend/app/schemas/auth.py`, `backend/app/schemas/__init__.py`, `backend/app/api/v1/auth.py`, `backend/app/api/v1/notifications.py`, `backend/tests/integration/test_hito1c_e2e.py`.
+  - Modificados (frontend): `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/app/(operativo)/tasks/page.tsx`, `frontend/src/app/(operativo)/agents/page.tsx`, `frontend/src/app/(operativo)/settings/profile/page.tsx`, `frontend/src/app/(operativo)/workflows/[id]/page.tsx`.
+- **Pruebas:**
+  - Backend: `ruff check .` (**0 errores**), `pytest tests/unit -v` (**66 passed**), `pytest tests/integration --collect-only` (**27 tests** incluyendo 2 nuevos: `test_profile_update_trims_name_persists_and_records_audit`, `test_notification_test_deduplicates_channels_and_hides_connector_details`).
+  - Frontend: `npm run typecheck` (**0 errores**), `npm run lint` (**0 errores, 0 warnings**), `npm run build` (**15/15 rutas compiladas**, 0 errores, 0 warnings).
+- **Siguiente paso recomendado:** Hacer commit con mensaje Conventional Commits (`feat: ...`), `git push -u origin feat/hito-1c-frontend-ux`, abrir PR contra `main` y verificar CI verde.

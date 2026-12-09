@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { api } from "@/lib/api-client";
 import { Card } from "@/components/ui/card";
 import { RUN_STATUS_LABELS, type AgentRun } from "@/lib/types";
@@ -105,9 +106,12 @@ export default function AgentsPage() {
               runs.map((r) => (
                 <tr key={r.id} className="hover:bg-surface-overlay transition-colors">
                   <td className="p-3">
-                    <div className="font-medium text-zinc-200 truncate max-w-xs">
+                    <Link
+                      href={`/agents/${r.id}`}
+                      className="font-medium text-zinc-200 hover:text-accent underline-offset-4 hover:underline truncate max-w-xs block"
+                    >
                       {r.goal || "Agente"}
-                    </div>
+                    </Link>
                     {r.task_id && (
                       <div className="text-xs text-zinc-500 mt-0.5">
                         Tarea {r.task_id.slice(0, 8)}…

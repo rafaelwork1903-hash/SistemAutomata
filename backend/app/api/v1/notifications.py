@@ -19,6 +19,16 @@ from app.services.notification_router import NotificationRouter
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
+_SAFE_DISPATCH_DETAILS = {
+    "no gmail integration",
+    "no push subscriptions",
+    "no slack channel configured",
+    "no slack integration",
+    "unknown_channel",
+    "user_not_found",
+    "vapid keys not configured",
+}
+
 
 @router.get("", response_model=NotificationList)
 async def list_notifications(
@@ -111,6 +121,32 @@ async def subscribe_push(
     context.session.add(subscription)
     await context.session.flush()
     return {"subscription_id": str(subscription.id), "updated": False}
+
+
+@router.post("/test", status_code=status.HTTP_202_ACCEPTED)
+async def test_notification(
+    channels: list[str] = Query(default=["in_app", "push"]),
+    context: TenantContext = Depends(get_tenant_context),
+) -> dict:
+    """Send a test notification to the caller, without duplicate channel effects."""
+    service = NotificationRouter(context.session, context.org_id)
+    results = await service.dispatch(
+        user_id=context.user_id,
+        title="SistemAutomata test notification",
+        body="Your notification settings are working correctly.",
+        category="test",
+        data={"test": True},
+        channels=list(dict.fromkeys(channels)),
+    )
+    dispatched = []
+    for result in results:
+        # Connector exceptions can contain credentials; expose only static router diagnostics.
+        if result.detail in _SAFE_DISPATCH_DETAILS:
+            detail = result.detail
+        else:
+            detail = None if result.ok else "dispatch_failed"
+        dispatched.append({"channel": result.channel, "ok": result.ok, "detail": detail})
+    return {"dispatched": dispatched}
 
 
 @router.post("/send", status_code=status.HTTP_202_ACCEPTED)

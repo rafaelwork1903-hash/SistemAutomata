@@ -9,9 +9,11 @@ import {
   type Task,
   type TaskPriority,
   type AssigneeType,
+  type LLMProfile,
 } from "@/lib/types";
 import { Plus, Trash2, User, Bot } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
+import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
 
 const STATUS_BADGE: Record<string, string> = {
   todo: "bg-zinc-800 text-zinc-300",
@@ -28,6 +30,11 @@ export default function TasksPage() {
   const [loading, setLoading] = useState(true);
   const [openForm, setOpenForm] = useState(false);
   const [authTask, setAuthTask] = useState<Task | null>(null);
+  const [execTask, setExecTask] = useState<Task | null>(null);
+  const [execLoading, setExecLoading] = useState(false);
+  const [profiles, setProfiles] = useState<LLMProfile[]>([]);
+  const [profilesLoading, setProfilesLoading] = useState(false);
+  const [execError, setExecError] = useState("");
   const [form, setForm] = useState<{
     title: string;
     description: string;
@@ -54,9 +61,29 @@ export default function TasksPage() {
     }
   }, []);
 
+  const loadProfiles = useCallback(async () => {
+    setProfilesLoading(true);
+    setExecError("");
+    try {
+      const data = await api.listProfiles();
+      setProfiles(data || []);
+    } catch (e: unknown) {
+      setExecError(e instanceof Error ? e.message : "Error cargando perfiles de agente");
+    } finally {
+      setProfilesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     load();
-  }, [load, currentOrganization?.id]);
+    loadProfiles();
+  }, [load, loadProfiles, currentOrganization?.id]);
+
+  useRealtimeEvents((event) => {
+    if (event.type.startsWith("task.")) {
+      load();
+    }
+  });
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,6 +114,30 @@ export default function TasksPage() {
       await load();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Error actualizando autorización");
+    }
+  };
+
+  const handleExecute = async () => {
+    if (!execTask) return;
+    setExecError("");
+    setExecLoading(true);
+    try {
+      const run = await api.startAgentRun({
+        task_id: execTask.id,
+        provider: undefined,
+        model: undefined,
+        goal: execTask.description || execTask.title,
+      });
+      setExecTask(null);
+      await load();
+      // Navegar al detalle de la corrida de agente
+      if (typeof window !== "undefined") {
+        window.location.href = `/agents/${run.id}`;
+      }
+    } catch (e: unknown) {
+      setExecError(e instanceof Error ? e.message : "Error ejecutando agente");
+    } finally {
+      setExecLoading(false);
     }
   };
 
@@ -197,17 +248,28 @@ export default function TasksPage() {
                         )}
                       </select>
                       {t.assignee_type === "agent" && (
-                        <button
-                          onClick={() => setAuthTask(t)}
-                          className="text-xs text-blue-400 hover:underline"
-                          title={
-                            t.agent_label_authorized
-                              ? "Revocar autorización"
-                              : "Autorizar agente IA"
-                          }
-                        >
-                          {t.agent_label_authorized ? "Revocar" : "Autorizar"}
-                        </button>
+                        <>
+                          <button
+                            onClick={() => setAuthTask(t)}
+                            className="text-xs text-blue-400 hover:underline"
+                            title={
+                              t.agent_label_authorized
+                                ? "Revocar autorización"
+                                : "Autorizar agente IA"
+                            }
+                          >
+                            {t.agent_label_authorized ? "Revocar" : "Autorizar"}
+                          </button>
+                          {t.agent_label_authorized && (
+                            <button
+                              onClick={() => setExecTask(t)}
+                              className="text-xs text-green-400 hover:underline"
+                              title="Ejecutar agente IA"
+                            >
+                              Ejecutar agente
+                            </button>
+                          )}
+                        </>
                       )}
                       <button
                         onClick={() => handleDelete(t.id)}
@@ -332,6 +394,71 @@ export default function TasksPage() {
               >
                 Cerrar
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {execTask && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: "rgba(0,0,0,0.6)" }}
+        >
+          <div className="bg-surface-raised rounded-xl border border-line p-6 w-full max-w-md space-y-4">
+            <h2 className="text-sm font-semibold text-zinc-200">
+              Ejecutar agente IA
+            </h2>
+            <p className="text-sm text-zinc-400">
+              Ejecutar &#39;${execTask.title}&#39; con un agente IA. Selecciona el perfil de modelo y el objetivo.
+            </p>
+
+            {execError && (
+              <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-200">
+                {execError}
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div className="space-y-2">
+                <label className="label">Perfil de modelo</label>
+                <select
+                  disabled={profilesLoading || execLoading}
+                  onChange={() => {
+                    // Selección de perfil mantenida por el nativo del <select>;
+                    // el provider/model se resuelven en el backend por defecto del org.
+                  }}
+                  className="input"
+                >
+                  {profiles.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.name} — {p.provider} ({p.model})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-2">
+                <label className="label">Objetivo</label>
+                <textarea
+                  value={execTask.description || execTask.title}
+                  readOnly
+                  className="input h-24 text-zinc-400 bg-zinc-900/50"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  onClick={() => setExecTask(null)}
+                  className="px-3 py-1.5 text-sm text-zinc-400 hover:text-zinc-200"
+                >
+                  Cancelar
+                </button>
+                <button
+                  onClick={handleExecute}
+                  disabled={execLoading || profilesLoading}
+                  className="px-3 py-1.5 text-sm font-semibold text-white bg-accent rounded hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {execLoading ? "Ejecutando…" : "Ejecutar agente"}
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -7,7 +7,7 @@ import hmac
 import json
 import time
 import uuid
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
 
 from sqlalchemy import select
@@ -16,6 +16,7 @@ from app.ai.agent_runtime import RuntimeDeps
 from app.connectors.base import ConnectorResult
 from app.db.models import AuditLog, Organization
 from app.db.session import tenant_session
+from app.services.notification_router import DispatchResult
 from tests.integration.test_api_flow import FakeLLM
 
 
@@ -249,3 +250,77 @@ async def test_workflow_notify_user_node_wired(tenant) -> None:
     )
     assert run_res.status_code == 202
     assert run_res.json()["status"] == "succeeded"
+
+
+async def test_profile_update_trims_name_persists_and_records_audit(tenant) -> None:
+    client, auth = tenant["client"], tenant["auth"]
+
+    response = await client.patch(
+        "/api/v1/auth/me",
+        headers=auth,
+        json={"full_name": "  Ada Lovelace  "},
+    )
+    assert response.status_code == 200
+    assert response.json()["id"] == tenant["user_id"]
+    assert response.json()["full_name"] == "Ada Lovelace"
+
+    blank = await client.patch(
+        "/api/v1/auth/me",
+        headers=auth,
+        json={"full_name": "   "},
+    )
+    assert blank.status_code == 422
+
+    current = await client.get("/api/v1/auth/me", headers=auth)
+    assert current.status_code == 200
+    assert current.json()["full_name"] == "Ada Lovelace"
+
+    async with tenant_session(tenant["org_id"]) as session:
+        log = (
+            await session.execute(
+                select(AuditLog).where(AuditLog.action == "user.profile_updated")
+            )
+        ).scalar_one()
+        assert log.resource_type == "user"
+        assert log.resource_id == tenant["user_id"]
+        assert str(log.actor_user_id) == tenant["user_id"]
+
+
+async def test_notification_test_deduplicates_channels_and_hides_connector_details(tenant) -> None:
+    client, auth = tenant["client"], tenant["auth"]
+    dispatch = AsyncMock(
+        return_value=[
+            DispatchResult(channel="in_app", ok=True),
+            DispatchResult(channel="push", ok=False, detail="no push subscriptions"),
+            DispatchResult(channel="email", ok=False, detail="smtp password=do-not-leak"),
+        ]
+    )
+
+    with patch("app.api.v1.notifications.NotificationRouter.dispatch", new=dispatch):
+        response = await client.post(
+            "/api/v1/notifications/test",
+            headers=auth,
+            params=[
+                ("channels", "in_app"),
+                ("channels", "push"),
+                ("channels", "email"),
+                ("channels", "in_app"),
+                ("channels", "push"),
+            ],
+        )
+
+    assert response.status_code == 202
+    assert response.json() == {
+        "dispatched": [
+            {"channel": "in_app", "ok": True, "detail": None},
+            {"channel": "push", "ok": False, "detail": "no push subscriptions"},
+            {"channel": "email", "ok": False, "detail": "dispatch_failed"},
+        ]
+    }
+    assert "do-not-leak" not in response.text
+    dispatch.assert_awaited_once()
+    kwargs = dispatch.await_args.kwargs
+    assert kwargs["user_id"] == uuid.UUID(tenant["user_id"])
+    assert kwargs["channels"] == ["in_app", "push", "email"]
+    assert kwargs["category"] == "test"
+    assert kwargs["data"] == {"test": True}
