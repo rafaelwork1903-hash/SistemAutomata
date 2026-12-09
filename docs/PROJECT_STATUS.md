@@ -97,7 +97,7 @@
 - [x] Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**.
 - [x] Frontend: `cd frontend && npm ci && npm run typecheck && npm run lint && npm run build` → **0 errores y 0 warnings** (15/15 rutas compiladas).
 - [x] Documentación: marcar estos ítems `[x]` en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `docs/LESSONS_LEARNED.md` si aplica.
-- [ ] GitHub: commit Conventional Commits en `feat/hito-1c-frontend-ux`, `git push -u origin feat/hito-1c-frontend-ux` y abrir PR contra `main` verificando CI verde.
+- [~] GitHub: commit Conventional Commits hecho localmente (`5934752`, rama `feat/hito-1c-frontend-ux`); `git push` y apertura de PR contra `main` pendientes de credenciales de GitHub en este entorno (no hay `GITHUB_TOKEN` ni credential helper configurado).
 
 ---
 
