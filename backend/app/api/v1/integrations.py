@@ -7,11 +7,13 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 
+from app.ai.mcp_bridge import MCPBridge, MCPError
 from app.api.deps import TenantContext, get_tenant_context, require_admin
-from app.connectors import ConnectorContext, ConnectorError, get_connector
+from app.connectors import ConnectorContext, ConnectorError, WebPushConnector, get_connector
 from app.core.crypto import encrypt_secret
 from app.db.models import PROVIDERS, Integration, IntegrationStatus
 from app.schemas import IntegrationCreate, IntegrationRead, IntegrationTestResult, IntegrationUpdate
+from app.services.audit_service import record_audit
 
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 
@@ -55,6 +57,15 @@ async def create_integration(
     )
     context.session.add(integration)
     await context.session.flush()
+    await record_audit(
+        context.session,
+        org_id=context.org_id,
+        actor_user_id=context.user_id,
+        action="integration.created",
+        resource_type="integration",
+        resource_id=integration.id,
+        data={"provider": integration.provider, "name": integration.name},
+    )
     return IntegrationRead.from_integration(integration)
 
 
@@ -77,6 +88,19 @@ async def update_integration(
         if normalized_status not in valid_statuses:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unknown status")
         integration.status = normalized_status
+    await record_audit(
+        context.session,
+        org_id=context.org_id,
+        actor_user_id=context.user_id,
+        action="integration.updated",
+        resource_type="integration",
+        resource_id=integration.id,
+        data={
+            "provider": integration.provider,
+            "status": integration.status,
+            "secret_rotated": payload.secret is not None,
+        },
+    )
     return IntegrationRead.from_integration(integration)
 
 
@@ -88,6 +112,15 @@ async def delete_integration(
     integration = await context.session.get(Integration, integration_id)
     if integration is None or integration.org_id != context.org_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Integration not found")
+    await record_audit(
+        context.session,
+        org_id=context.org_id,
+        actor_user_id=context.user_id,
+        action="integration.deleted",
+        resource_type="integration",
+        resource_id=integration.id,
+        data={"provider": integration.provider, "name": integration.name},
+    )
     await context.session.delete(integration)
 
 
@@ -101,9 +134,6 @@ async def test_integration(
     if integration is None or integration.org_id != context.org_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Integration not found")
 
-    if integration.provider in ("odoo", "webpush", "mcp"):
-        return IntegrationTestResult(ok=True, detail=f"{integration.provider} health is config-based")
-
     started = time.monotonic()
     connector_context = ConnectorContext(
         org_id=str(context.org_id),
@@ -111,6 +141,38 @@ async def test_integration(
         config=integration.config or {},
         secret_envelope=integration.secret_envelope,
     )
+
+    if integration.provider == "mcp":
+        try:
+            bridge = MCPBridge(str(context.org_id), integration.config or {})
+            tools = await bridge.list_tools()
+            latency = int((time.monotonic() - started) * 1000)
+            integration.last_checked_at = datetime.now(UTC)
+            integration.status = IntegrationStatus.CONNECTED.value
+            integration.last_error = None
+            return IntegrationTestResult(
+                ok=True, detail=f"{len(tools)} tools discovered", latency_ms=latency
+            )
+        except MCPError as exc:
+            integration.last_checked_at = datetime.now(UTC)
+            integration.status = IntegrationStatus.ERROR.value
+            integration.last_error = str(exc)
+            return IntegrationTestResult(ok=False, detail=str(exc))
+
+    if integration.provider == "webpush":
+        connector = WebPushConnector(connector_context)
+        result = await connector.health_check()
+        latency = int((time.monotonic() - started) * 1000)
+        integration.last_checked_at = datetime.now(UTC)
+        detail = result.error or (None if result.ok else "Web Push VAPID keys not configured")
+        if result.ok:
+            integration.status = IntegrationStatus.CONNECTED.value
+            integration.last_error = None
+        else:
+            integration.status = IntegrationStatus.ERROR.value
+            integration.last_error = detail
+        return IntegrationTestResult(ok=result.ok, detail=detail, latency_ms=latency)
+
     try:
         connector = get_connector(integration.provider, connector_context)
     except ConnectorError as exc:
@@ -130,6 +192,7 @@ async def test_integration(
             integration.last_error = result.error
         return IntegrationTestResult(ok=result.ok, detail=result.error, latency_ms=latency)
     except ConnectorError as exc:
+        integration.last_checked_at = datetime.now(UTC)
         integration.status = IntegrationStatus.ERROR.value
         integration.last_error = str(exc)
         return IntegrationTestResult(ok=False, detail=str(exc))

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 
 from app.api.deps import TenantContext, get_tenant_context
+from app.api.v1.events import publish_event
 from app.core.config import settings
 from app.db.models import RunStatus, Workflow, WorkflowRun, WorkflowRunStep
 from app.schemas import (
@@ -19,8 +20,10 @@ from app.schemas import (
     WorkflowRunRead,
     WorkflowUpdate,
 )
+from app.services.audit_service import record_audit
+from app.workers.arq_worker import enqueue_job
 from app.workflows.dag_engine import DAGEngine, DAGValidationError
-from app.workflows.node_executors import NodeExecutorRegistry, WorkflowServices
+from app.workflows.node_executors import NodeExecutorRegistry, build_workflow_services
 from app.workflows.templates import list_templates
 
 logger = logging.getLogger(__name__)
@@ -138,15 +141,40 @@ async def start_run(
     run = WorkflowRun(
         org_id=context.org_id,
         workflow_id=workflow.id,
-        status=RunStatus.RUNNING.value,
+        status=RunStatus.PENDING.value if settings.agent_execution_mode == "worker" else RunStatus.RUNNING.value,
         input=payload.input,
         triggered_by=context.user_id,
         started_at=datetime.now(UTC),
     )
     context.session.add(run)
     await context.session.flush()
+    await record_audit(
+        context.session,
+        org_id=context.org_id,
+        actor_user_id=context.user_id,
+        action="workflow.run_started",
+        resource_type="workflow_run",
+        resource_id=run.id,
+        data={"workflow_id": str(workflow.id), "mode": settings.agent_execution_mode},
+    )
 
-    services = WorkflowServices(org_id=str(context.org_id), extra={"session": context.session})
+    if settings.agent_execution_mode == "worker":
+        job_id = await enqueue_job(
+            "workflow_run_execute",
+            org_id=str(context.org_id),
+            run_id=str(run.id),
+            user_id=str(context.user_id),
+        )
+        if job_id is not None:
+            return WorkflowRunRead.from_run(run, steps=[])
+        run.status = RunStatus.RUNNING.value
+
+    services = build_workflow_services(
+        context.session,
+        str(context.org_id),
+        user_id=str(context.user_id),
+        enqueue=enqueue_job,
+    )
     registry = NodeExecutorRegistry(services)
     engine = DAGEngine(registry)
 
@@ -179,6 +207,11 @@ async def start_run(
             )
         )
     await context.session.flush()
+    await publish_event(
+        context.org_id,
+        "workflow.run_finished",
+        {"workflow_id": str(workflow.id), "run_id": str(run.id), "status": run.status},
+    )
     steps_result = await context.session.execute(
         select(WorkflowRunStep).where(WorkflowRunStep.run_id == run.id).order_by(WorkflowRunStep.seq.asc())
     )

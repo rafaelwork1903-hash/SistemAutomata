@@ -6,6 +6,8 @@ per-provider connectors, the standalone ``OdooConnector`` and
 integration services.
 """
 
+from typing import Any
+
 import httpx
 
 from app.connectors.base import (
@@ -25,18 +27,19 @@ from app.connectors.odoo import OdooConnector
 from app.connectors.slack import SlackConnector
 from app.connectors.webpush import WebPushConnector
 
-_REGISTRY: dict[str, type[BaseConnector]] = {
+_REGISTRY: dict[str, type[Any]] = {
     "linear": LinearConnector,
     "github": GitHubConnector,
     "slack": SlackConnector,
     "gmail": GmailConnector,
+    "odoo": OdooConnector,
     "http": GenericHTTPConnector,
 }
 
 
 def get_connector(
     provider: str, context: ConnectorContext, client: httpx.AsyncClient | None = None
-) -> BaseConnector:
+) -> Any:
     """Instantiate the connector registered for ``provider``."""
     klass = _REGISTRY.get(provider.strip().lower())
     if klass is None:

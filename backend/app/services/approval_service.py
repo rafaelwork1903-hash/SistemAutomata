@@ -11,7 +11,9 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import AgentRun, AgentRunStatus, Approval, ApprovalStatus
+from app.api.v1.events import publish_event
+from app.db.models import ActorType, AgentRun, AgentRunStatus, Approval, ApprovalStatus
+from app.services.audit_service import record_audit
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +89,7 @@ class ApprovalService:
         self,
         approval_id: str | uuid.UUID,
         *,
-        decided_by: str | uuid.UUID,
+        decided_by: str | uuid.UUID | None = None,
         approve: bool,
         note: str | None = None,
     ) -> Approval:
@@ -97,10 +99,33 @@ class ApprovalService:
             raise ApprovalAlreadyDecided(f"Approval {approval_id} is already {approval.status}")
 
         approval.status = ApprovalStatus.APPROVED.value if approve else ApprovalStatus.REJECTED.value
-        approval.decided_by = uuid.UUID(str(decided_by))
+        approval.decided_by = uuid.UUID(str(decided_by)) if decided_by else None
         approval.decision_note = note
         approval.decided_at = datetime.now(UTC)
         await self.session.flush()
+
+        await record_audit(
+            self.session,
+            org_id=self.org_id,
+            actor_user_id=decided_by,
+            actor_type=ActorType.USER.value if decided_by else ActorType.SYSTEM.value,
+            action="approval.approved" if approve else "approval.rejected",
+            resource_type="approval",
+            resource_id=approval.id,
+            data={
+                "agent_run_id": str(approval.agent_run_id) if approval.agent_run_id else None,
+                "note": note or "",
+            },
+        )
+        await publish_event(
+            self.org_id,
+            "approval.decided",
+            {
+                "approval_id": str(approval.id),
+                "status": approval.status,
+                "agent_run_id": str(approval.agent_run_id) if approval.agent_run_id else None,
+            },
+        )
 
         if approval.agent_run_id is not None:
             run = await self.session.get(AgentRun, approval.agent_run_id)
@@ -118,6 +143,7 @@ class ApprovalService:
                         run_id=str(run.id),
                         approved=approve,
                         note=note,
+                        user_id=str(decided_by) if decided_by else None,
                     )
         return approval
 
