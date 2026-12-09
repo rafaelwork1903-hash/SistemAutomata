@@ -125,6 +125,17 @@ class OdooConnector:
         """Authenticate and ``create`` one record; data holds the new id."""
         return await self._call_with_auth(model, "create", [values])
 
+    async def write_record(self, model: str, record_id: int, values: dict[str, Any]) -> ConnectorResult:
+        """Authenticate and ``write`` updates onto a record id."""
+        return await self._call_with_auth(model, "write", [[record_id], values])
+
+    async def fields_get(
+        self, model: str, attributes: list[str] | None = None
+    ) -> ConnectorResult:
+        """Inspect field metadata of an Odoo model."""
+        attrs = attributes or ["string", "type", "required"]
+        return await self._call_with_auth(model, "fields_get", [], {"attributes": attrs})
+
     async def _call_with_auth(self, model: str, method: str, *args: Any) -> ConnectorResult:
         """Login then dispatch ``execute_kw`` with the caller's credentials."""
         login, password = self._credentials()

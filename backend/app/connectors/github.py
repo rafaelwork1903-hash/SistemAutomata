@@ -1,10 +1,18 @@
-"""GitHub REST API connector (issues, comments, pull requests, repositories)."""
+"""GitHub REST API connector (issues, comments, pull requests, repositories, git)."""
 
+import base64
+import logging
 from typing import Any
 from urllib.parse import quote
 
 from app.connectors.base import BaseConnector, ConnectorResult
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+def _encode_path(path: str) -> str:
+    return "/".join(quote(part, safe="") for part in path.lstrip("/").split("/") if part)
 
 
 class GitHubConnector(BaseConnector):
@@ -48,6 +56,81 @@ class GitHubConnector(BaseConnector):
     async def get_repository(self, owner: str, repo: str) -> ConnectorResult:
         """Fetch repository metadata."""
         return await self.get(f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}")
+
+    async def get_file_content(
+        self, owner: str, repo: str, path: str, ref: str | None = None
+    ) -> ConnectorResult:
+        """Read a repository file; adds ``decoded_content`` when base64-encoded."""
+        api_path = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/contents/{_encode_path(path)}"
+        params = {"ref": ref} if ref else None
+        result = await self.get(api_path, params=params)
+        if result.ok and isinstance(result.data, dict) and result.data.get("encoding") == "base64":
+            raw_content = result.data.get("content") or ""
+            try:
+                decoded = base64.b64decode(raw_content).decode("utf-8", errors="replace")
+                result.data = {**result.data, "decoded_content": decoded}
+            except Exception:  # noqa: BLE001 - best-effort decode
+                logger.debug("Failed to decode base64 file content for %s/%s:%s", owner, repo, path)
+        return result
+
+    async def get_pull_request_diff(self, owner: str, repo: str, pull_number: int) -> ConnectorResult:
+        """Fetch changed files and patches for a pull request."""
+        api_path = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/pulls/{pull_number}/files"
+        return await self.get(api_path, params={"per_page": 100})
+
+    async def create_branch(
+        self, owner: str, repo: str, branch: str, from_branch: str = "main"
+    ) -> ConnectorResult:
+        """Create a new branch pointing at ``from_branch`` HEAD."""
+        repo_prefix = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+        ref_res = await self.get(f"{repo_prefix}/git/ref/heads/{quote(from_branch, safe='/')}")
+        if not ref_res.ok:
+            return ref_res
+        sha = ((ref_res.data or {}).get("object") or {}).get("sha") if isinstance(ref_res.data, dict) else None
+        if not sha:
+            return ConnectorResult(ok=False, data=ref_res.data, error=f"Missing SHA for branch {from_branch}")
+        return await self.post(
+            f"{repo_prefix}/git/refs",
+            json={"ref": f"refs/heads/{branch}", "sha": sha},
+        )
+
+    async def create_or_update_file(
+        self,
+        owner: str,
+        repo: str,
+        path: str,
+        content: str,
+        message: str,
+        branch: str,
+        sha: str | None = None,
+    ) -> ConnectorResult:
+        """Create or update a file on a branch via the Contents API."""
+        api_path = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/contents/{_encode_path(path)}"
+        payload: dict[str, Any] = {
+            "message": message,
+            "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+            "branch": branch,
+        }
+        if sha:
+            payload["sha"] = sha
+        return await self.put(api_path, json=payload)
+
+    async def create_pull_request(
+        self,
+        owner: str,
+        repo: str,
+        title: str,
+        head: str,
+        base: str = "main",
+        body: str = "",
+        draft: bool = True,
+    ) -> ConnectorResult:
+        """Open a pull request (Draft by default)."""
+        api_path = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/pulls"
+        return await self.post(
+            api_path,
+            json={"title": title, "head": head, "base": base, "body": body, "draft": draft},
+        )
 
 
 __all__ = ["GitHubConnector"]

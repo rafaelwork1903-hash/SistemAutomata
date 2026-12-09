@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    name: Backend (Ruff + Pytest + RLS)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: automata
+          POSTGRES_PASSWORD: automata_dev_password
+          POSTGRES_DB: sistemautomata
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd="pg_isready -U automata -d sistemautomata"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python -e ".[dev]"
+
+      - name: Lint with Ruff
+        run: .venv/bin/ruff check .
+
+      - name: Run full pytest suite (unit + integration + RLS)
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgresql+asyncpg://sistemautomata_app:automata_app_password@127.0.0.1:5433/sistemautomata
+          ALEMBIC_DATABASE_URL: postgresql+asyncpg://automata:automata_dev_password@127.0.0.1:5433/sistemautomata
+          REDIS_URL: redis://127.0.0.1:6380/0
+          APP_DB_USER: sistemautomata_app
+          APP_DB_PASSWORD: automata_app_password
+        run: .venv/bin/pytest -v
+
+  frontend:
+    name: Frontend (Typecheck + Lint + Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Production build
+        run: npm run build

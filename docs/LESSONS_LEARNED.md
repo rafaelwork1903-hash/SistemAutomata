@@ -72,3 +72,23 @@
   1. Consultar siempre el skill `.agents/skills/frontend-hito-verification/SKILL.md` antes de implementar o cerrar cambios en `frontend/`.
   2. Validar cada método de `api-client.ts` contra la firma real de `backend/app/api/v1/*.py` y `backend/app/schemas/*.py` (distinguir query params de modelos Pydantic).
   3. Ejecutar `cd frontend && npm run typecheck && npm run lint && npm run build` exigiendo 0 errores y 0 warnings antes de commitear y hacer push.
+
+---
+
+## INC-007 — Kwarg `metadata` en `Task(...)` y resolución parcial de plantillas DAG (2026-12-09)
+
+- **Síntoma:**
+  - `node_create_task` en `backend/app/workflows/node_executors.py` instanciaba `Task(..., metadata={"source": "workflow"})` cuando el atributo ORM se llama `metadata_` (columna `"metadata"`), lo que habría fallado al ejecutar el nodo `create_task`.
+  - `_resolve_ref` en `node_executors.py` solo resolvía cadenas exactas `"{{...}}"`, dejando sin interpolar textos mixtos como `"🚨 {{input.title}}"` o alias cortos `"{{format.text}}"` presentes en `templates.py`.
+- **Regla preventiva obligatoria:**
+  1. En el modelo `Task`, usar siempre `metadata_={...}` al instanciar el ORM en servicios o nodos de workflow.
+  2. Toda nueva plantilla en `workflows/templates.py` debe probarse con `NodeExecutorRegistry` verificando tanto interpolación parcial como referencias entre nodos.
+
+---
+
+## INC-008 — Repositorio Git SHA-256 falla con `actions/checkout@v4` en CI (2026-12-09)
+
+- **Síntoma:** En el PR #4, `actions/checkout@v4` falló con `fatal: couldn't find remote ref <sha256>` (código 128) al intentar hacer `fetch` de refs SHA-256 de 64 caracteres.
+- **Causa raíz:** El repositorio usa `extensions.objectformat=sha256`, y `actions/checkout@v4` inicializa el repo local en SHA-1. El soporte nativo para SHA-256 se añadió en `actions/checkout@v6` (`v6.0.3+`).
+- **Regla preventiva obligatoria:**
+  1. Usar siempre `actions/checkout@v6` (o superior) en cualquier workflow bajo `.github/workflows/`.

@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.llm_router import LLMError, LLMResponse, LLMRouter
 from app.ai.profiles import LLMProfile, resolve_profile
 from app.ai.tool_registry import ToolSpec, get_tool
+from app.api.v1.events import publish_event
 from app.db.models import (
     AgentRun,
     AgentRunStatus,
@@ -65,6 +66,10 @@ class RuntimeDeps:
     llm: LLMRouter = field(default_factory=LLMRouter)
     tool_executor: ToolExecutor | None = None
     profile: LLMProfile | None = None
+    # Extra dynamic tools (e.g. per-org MCP tools discovered at runtime).
+    extra_tools: dict[str, ToolSpec] = field(default_factory=dict)
+    # Initiating user id (used for HITL & completion notifications).
+    requested_by: str | None = None
     # Emits lifecycle events ("approval_requested", "run_finished") for the
     # notification router; the runtime itself never touches Notification rows.
     notifier: RunNotifier | None = None
@@ -86,6 +91,23 @@ class AgentRuntime:
     def __init__(self, session: AsyncSession, deps: RuntimeDeps | None = None):
         self.session = session
         self.deps = deps or RuntimeDeps()
+
+    def _resolve_tool(self, name: str) -> ToolSpec:
+        if name in self.deps.extra_tools:
+            return self.deps.extra_tools[name]
+        return get_tool(name)
+
+    async def _target_user_id(self, run: AgentRun) -> str | None:
+        if self.deps.requested_by:
+            return str(self.deps.requested_by)
+        plan_user = (run.plan or {}).get("requested_by") if isinstance(run.plan, dict) else None
+        if plan_user:
+            return str(plan_user)
+        if run.task_id is not None:
+            task = await self.session.get(Task, run.task_id)
+            if task is not None and task.created_by is not None:
+                return str(task.created_by)
+        return None
 
     # ------------------------------------------------------------------ start
 
@@ -110,6 +132,10 @@ class AgentRuntime:
 
         profile = self.deps.profile or resolve_profile(profile_name)
         goal = goal_override or task.description or f"Complete task: {task.title}"
+        initial_plan: dict[str, Any] = {}
+        initiator = requested_by or self.deps.requested_by or (str(task.created_by) if task.created_by else None)
+        if initiator:
+            initial_plan["requested_by"] = str(initiator)
 
         run = AgentRun(
             org_id=task.org_id,
@@ -119,6 +145,7 @@ class AgentRuntime:
             model=profile.model,
             system_prompt=PLANNER_SYSTEM_PROMPT,
             goal=goal,
+            plan=initial_plan,
             linear_issue_id=task.linear_issue_id,
             started_at=_utcnow(),
         )
@@ -134,6 +161,11 @@ class AgentRuntime:
         if run is None:
             raise AgentRunNotFound(f"AgentRun {run_id} not found")
 
+        await publish_event(
+            run.org_id,
+            "agent.started",
+            {"agent_run_id": str(run.id), "task_id": str(run.task_id) if run.task_id else None},
+        )
         run.status = AgentRunStatus.PLANNING.value
         plan = await self._plan(run)
         run.plan = plan
@@ -179,7 +211,12 @@ class AgentRuntime:
                 )
 
         tool_name = pending["tool"]
-        spec = get_tool(tool_name)
+        spec = self._resolve_tool(tool_name)
+        await publish_event(
+            run.org_id,
+            "agent.resumed",
+            {"agent_run_id": str(run.id), "approved": approved, "tool": tool_name},
+        )
         if approved:
             observation = await self._invoke_tool(run, spec, pending.get("args", {}))
         else:
@@ -221,6 +258,20 @@ class AgentRuntime:
     async def _plan(self, run: AgentRun) -> dict[str, Any]:
         profile = resolve_profile(provider=run.provider, model=run.model) if run.model else resolve_profile()
         tools = get_available_tools()
+        for spec in self.deps.extra_tools.values():
+            tools.append(
+                {
+                    "name": spec.name,
+                    "description": spec.description,
+                    "parameters": spec.parameters,
+                    "requires_approval": spec.requires_approval,
+                    "risk_level": spec.risk_level.value,
+                }
+            )
+        existing_requested_by = (run.plan or {}).get("requested_by") if isinstance(run.plan, dict) else None
+        base_plan: dict[str, Any] = {}
+        if existing_requested_by:
+            base_plan["requested_by"] = existing_requested_by
         try:
             response: LLMResponse = await self.deps.llm.complete(
                 profile,
@@ -232,7 +283,7 @@ class AgentRuntime:
             )
         except LLMError:
             logger.warning("Planner LLM unavailable for run %s; executing with empty plan", run.id)
-            return {"steps": [], "planner_error": "llm_unavailable"}
+            return {**base_plan, "steps": [], "planner_error": "llm_unavailable"}
         usage = dict(run.token_usage or {})
         usage["input_tokens"] = usage.get("input_tokens", 0) + response.usage.get("input_tokens", 0)
         usage["output_tokens"] = usage.get("output_tokens", 0) + response.usage.get("output_tokens", 0)
@@ -241,7 +292,7 @@ class AgentRuntime:
         steps = parsed.get("steps") if isinstance(parsed, dict) else None
         if not isinstance(steps, list):
             steps = []
-        return {"steps": steps, "profile": profile.name}
+        return {**base_plan, "steps": steps, "profile": profile.name}
 
     async def _execute_steps(
         self,
@@ -256,7 +307,7 @@ class AgentRuntime:
         for index, step in enumerate(steps):
             tool_name = str(step.get("tool", ""))
             try:
-                spec = get_tool(tool_name)
+                spec = self._resolve_tool(tool_name)
             except KeyError:
                 accumulated.append({"tool": tool_name, "error": "unknown_tool"})
                 await self._record_step(
@@ -331,24 +382,39 @@ class AgentRuntime:
             agent_run_id=run.id,
             title=f"Agent solicita aprobación: {spec.name}",
             description=spec.description,
-            payload={"tool": spec.name, "args": args},
+            payload={"tool": spec.name, "args": args, "risk_level": spec.risk_level.value},
             status=ApprovalStatus.PENDING.value,
             requested_at=_utcnow(),
         )
         self.session.add(approval)
+        await self.session.flush()
+        target_user_id = await self._target_user_id(run)
         await self.deps.emit(
             "approval_requested",
             {
                 "org_id": str(run.org_id),
+                "user_id": target_user_id,
+                "approval_id": str(approval.id),
                 "agent_run_id": str(run.id),
                 "task_id": str(run.task_id) if run.task_id else None,
                 "approval_title": approval.title,
                 "tool": spec.name,
+                "risk_level": spec.risk_level.value,
             },
+        )
+        await publish_event(
+            run.org_id,
+            "agent.waiting_approval",
+            {"agent_run_id": str(run.id), "approval_id": str(approval.id), "tool": spec.name},
+        )
+        await publish_event(
+            run.org_id,
+            "approval.created",
+            {"approval_id": str(approval.id), "agent_run_id": str(run.id), "tool": spec.name},
         )
         await self._record_step(
             run, kind=StepKind.THOUGHT.value, name="hitl_pause",
-            output={"tool": spec.name, "reason": "requires_approval"},
+            output={"tool": spec.name, "reason": "requires_approval", "approval_id": str(approval.id)},
         )
 
     async def _finalize(self, run: AgentRun, results: list[dict[str, Any]]) -> None:
@@ -378,14 +444,25 @@ class AgentRuntime:
                 .where(Task.id == run.task_id)
                 .values(status=TaskStatus.REVIEW.value)
             )
+        target_user_id = await self._target_user_id(run)
         await self.deps.emit(
             "run_finished",
             {
                 "org_id": str(run.org_id),
+                "user_id": target_user_id,
                 "agent_run_id": str(run.id),
                 "task_id": str(run.task_id) if run.task_id else None,
                 "status": run.status,
                 "summary": summary[:300],
+            },
+        )
+        await publish_event(
+            run.org_id,
+            "agent.finished",
+            {
+                "agent_run_id": str(run.id),
+                "task_id": str(run.task_id) if run.task_id else None,
+                "status": run.status,
             },
         )
         await self._record_step(
@@ -414,6 +491,17 @@ class AgentRuntime:
         )
         self.session.add(step)
         await self.session.flush()
+        await publish_event(
+            run.org_id,
+            "agent.step",
+            {
+                "agent_run_id": str(run.id),
+                "seq": step.seq,
+                "kind": step.kind,
+                "name": step.name,
+                "status": step.status,
+            },
+        )
         return step
 
     async def _next_seq(self, run_id: uuid.UUID) -> int:

@@ -8,56 +8,87 @@ Jobs (enqueued by the API or the approval service):
 """
 
 import logging
+import uuid
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from arq import cron
 from arq.connections import RedisSettings
+from sqlalchemy import select
 
 from app.ai.agent_runtime import AgentRuntime, RuntimeDeps
+from app.ai.tool_executor import OrgToolExecutor
+from app.api.v1.events import publish_event
 from app.core.config import settings
-from app.db.models import RunStatus, WorkflowRun
+from app.db.models import Membership, RunStatus, Workflow, WorkflowRun, WorkflowRunStep
 from app.db.session import tenant_session
 from app.services.notification_router import NotificationRouter
 from app.services.watchdog import Watchdog
 from app.workflows.dag_engine import DAGEngine
-from app.workflows.node_executors import NodeExecutorRegistry, WorkflowServices
+from app.workflows.node_executors import NodeExecutorRegistry, build_workflow_services
 
 logger = logging.getLogger(__name__)
 
 
-async def _notifier_for(org_id: str, user_id: str | None):
+async def _notifier_for(org_id: str, user_id: str | None = None):
     """Notifier adapter executed in its own tenant session per event."""
 
     async def notify(event: str, payload: dict[str, Any]) -> None:
         target_org = str(payload.get("org_id") or org_id)
         target_user = user_id or payload.get("user_id")
-        if not target_user:
-            logger.info("Skipping worker notification for %s (no target user_id)", event)
-            return
         channels = (
             ["in_app", "push", "slack", "email"]
             if event == "approval_requested"
             else ["in_app"]
         )
         async with tenant_session(target_org) as session:
+            recipients: list[str] = [str(target_user)] if target_user else []
+            if not recipients:
+                result = await session.execute(
+                    select(Membership.user_id)
+                    .where(
+                        Membership.org_id == uuid.UUID(target_org),
+                        Membership.role.in_(["OWNER", "ADMIN"]),
+                    )
+                    .order_by(Membership.created_at.asc())
+                )
+                recipients = [str(row) for row in result.scalars()]
+            if not recipients:
+                logger.info("Skipping worker notification for %s (no target users)", event)
+                return
             router = NotificationRouter(session, target_org)
-            await router.dispatch(
-                user_id=target_user,
-                title=f"Evento de agente: {event}",
-                body=str(payload.get("summary") or payload.get("approval_title") or ""),
-                category="agent",
-                data={"event": event, **payload},
-                channels=channels,
-            )
+            for recipient in recipients:
+                await router.dispatch(
+                    user_id=recipient,
+                    title=f"Evento de agente: {event}",
+                    body=str(payload.get("summary") or payload.get("approval_title") or ""),
+                    category="agent",
+                    data={"event": event, **payload},
+                    channels=channels,
+                )
 
     return notify
 
 
-async def agent_run_execute(ctx: dict[str, Any], *, org_id: str, run_id: str) -> dict[str, Any]:
+async def agent_run_execute(
+    ctx: dict[str, Any],
+    *,
+    org_id: str,
+    run_id: str,
+    user_id: str | None = None,
+) -> dict[str, Any]:
     """Execute an agent run to completion (or HITL pause)."""
-    notifier = await _notifier_for(org_id, ctx.get("user_id"))
-    deps = RuntimeDeps(notifier=notifier)
+    target_user = user_id or ctx.get("user_id")
+    notifier = await _notifier_for(org_id, target_user)
     async with tenant_session(org_id) as session:
+        executor = OrgToolExecutor(session, org_id, actor_user_id=target_user)
+        mcp_tools = {spec.name: spec for spec in await executor.discover_mcp_tools()}
+        deps = RuntimeDeps(
+            tool_executor=executor,
+            notifier=notifier,
+            extra_tools=mcp_tools,
+            requested_by=target_user,
+        )
         runtime = AgentRuntime(session, deps)
         run = await runtime.execute_run(run_id)
         return {"run_id": str(run.id), "status": run.status}
@@ -70,11 +101,20 @@ async def agent_resume(
     run_id: str,
     approved: bool,
     note: str | None = None,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Resume a run paused on the Human-in-the-Loop gate."""
-    notifier = await _notifier_for(org_id, ctx.get("user_id"))
-    deps = RuntimeDeps(notifier=notifier)
+    target_user = user_id or ctx.get("user_id")
+    notifier = await _notifier_for(org_id, target_user)
     async with tenant_session(org_id) as session:
+        executor = OrgToolExecutor(session, org_id, actor_user_id=target_user)
+        mcp_tools = {spec.name: spec for spec in await executor.discover_mcp_tools()}
+        deps = RuntimeDeps(
+            tool_executor=executor,
+            notifier=notifier,
+            extra_tools=mcp_tools,
+            requested_by=target_user,
+        )
         runtime = AgentRuntime(session, deps)
         run = await runtime.resume_run(run_id, approved=approved, decision_note=note)
         return {"run_id": str(run.id), "status": run.status}
@@ -85,15 +125,12 @@ async def workflow_run_execute(
     *,
     org_id: str,
     run_id: str,
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute a previously created (pending) workflow run."""
-    from datetime import UTC, datetime
-    from uuid import UUID
-
-    from app.db.models import Workflow
-
+    target_user = user_id or ctx.get("user_id")
     async with tenant_session(org_id) as session:
-        run = await session.get(WorkflowRun, UUID(run_id))
+        run = await session.get(WorkflowRun, uuid.UUID(run_id))
         if run is None:
             return {"run_id": run_id, "status": "missing"}
 
@@ -101,15 +138,39 @@ async def workflow_run_execute(
         if workflow is None:
             run.status = RunStatus.FAILED.value
             run.error = "workflow deleted"
+            run.finished_at = datetime.now(UTC)
             return {"run_id": run_id, "status": run.status}
 
         run.status = RunStatus.RUNNING.value
-        services = WorkflowServices(org_id=org_id, extra={"session": session})
+        run.started_at = run.started_at or datetime.now(UTC)
+        services = build_workflow_services(
+            session, org_id, user_id=target_user, enqueue=enqueue_job
+        )
         engine = DAGEngine(NodeExecutorRegistry(services))
         summary = await engine.execute(workflow.definition, run.input or {})
         run.status = summary["status"]
         run.output = {"steps": summary["steps"]}
         run.finished_at = datetime.now(UTC)
+        for index, step in enumerate(summary["steps"]):
+            session.add(
+                WorkflowRunStep(
+                    org_id=run.org_id,
+                    run_id=run.id,
+                    seq=index,
+                    node_id=str(step["node_id"]),
+                    node_type=str(step["node_type"]),
+                    status=str(step["status"]),
+                    output=dict(step.get("output") or {}),
+                    error=step.get("error"),
+                    finished_at=run.finished_at,
+                )
+            )
+        await session.flush()
+        await publish_event(
+            org_id,
+            "workflow.run_finished",
+            {"workflow_id": str(workflow.id), "run_id": run_id, "status": run.status},
+        )
         return {"run_id": run_id, "status": run.status}
 
 

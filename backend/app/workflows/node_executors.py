@@ -9,6 +9,7 @@ engine stays storage-agnostic and testable.
 import asyncio
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -20,11 +21,13 @@ from app.connectors import (
     GenericHTTPConnector,
     get_connector,
 )
-from app.db.models import Integration, Provider, Task
+from app.core.config import settings
+from app.db.models import Integration, IntegrationStatus, Provider, Task
 
 logger = logging.getLogger(__name__)
 
 MAX_DELAY_SECONDS = 300.0
+_REF_RE = re.compile(r"\{\{\s*([^{}]+?)\s*\}\}")
 
 
 class UnknownNodeTypeError(ValueError):
@@ -152,8 +155,8 @@ class NodeExecutorRegistry:
         )
         try:
             result = await connector.call(
-                method=str(config.get("method", "GET")).upper(),
-                url=str(config.get("url", "")),
+                method=str(_resolve_ref(config.get("method", "GET"), context)).upper(),
+                url=str(_resolve_ref(config.get("url", ""), context)),
                 headers=config.get("headers"),
                 params=config.get("params"),
                 json_body=config.get("json") or config.get("body"),
@@ -170,19 +173,26 @@ class NodeExecutorRegistry:
         try:
             if action == "create_issue":
                 result = await connector.create_issue(
-                    team_id=str(config["team_id"]),
-                    title=_resolve_ref(config.get("title", ""), context),
-                    description=_resolve_ref(config.get("description", ""), context),
+                    team_id=str(_resolve_ref(config["team_id"], context)),
+                    title=str(_resolve_ref(config.get("title", ""), context)),
+                    description=str(_resolve_ref(config.get("description", ""), context)),
                 )
             elif action == "update_issue":
                 result = await connector.update_issue(
-                    issue_id=str(config["issue_id"]),
-                    title=config.get("title"),
-                    description=config.get("description"),
-                    state_id=config.get("state_id"),
+                    issue_id=str(_resolve_ref(config["issue_id"], context)),
+                    title=_resolve_ref(config.get("title"), context) if config.get("title") is not None else None,
+                    description=_resolve_ref(config.get("description"), context)
+                    if config.get("description") is not None
+                    else None,
+                    state_id=_resolve_ref(config.get("state_id"), context)
+                    if config.get("state_id") is not None
+                    else None,
                 )
             elif action == "add_label":
-                result = await connector.add_label(str(config["issue_id"]), str(config["label_id"]))
+                result = await connector.add_label(
+                    str(_resolve_ref(config["issue_id"], context)),
+                    str(_resolve_ref(config["label_id"], context)),
+                )
             else:
                 raise ValueError(f"Unknown linear action {action!r}")
         finally:
@@ -194,19 +204,21 @@ class NodeExecutorRegistry:
         connector = await _connector_factory(self.services, Provider.GITHUB.value)
         action = str(config.get("action", "create_issue"))
         try:
+            owner = str(_resolve_ref(config["owner"], context))
+            repo = str(_resolve_ref(config["repo"], context))
             if action == "create_issue":
                 result = await connector.create_issue(
-                    owner=str(config["owner"]),
-                    repo=str(config["repo"]),
-                    title=_resolve_ref(config.get("title", ""), context),
-                    body=_resolve_ref(config.get("body", ""), context),
+                    owner=owner,
+                    repo=repo,
+                    title=str(_resolve_ref(config.get("title", ""), context)),
+                    body=str(_resolve_ref(config.get("body", ""), context)),
                 )
             elif action == "add_comment":
                 result = await connector.add_issue_comment(
-                    owner=str(config["owner"]),
-                    repo=str(config["repo"]),
-                    issue_number=int(config["issue_number"]),
-                    body=_resolve_ref(config.get("body", ""), context),
+                    owner=owner,
+                    repo=repo,
+                    issue_number=int(_resolve_ref(config["issue_number"], context)),
+                    body=str(_resolve_ref(config.get("body", ""), context)),
                 )
             else:
                 raise ValueError(f"Unknown github action {action!r}")
@@ -215,14 +227,42 @@ class NodeExecutorRegistry:
                 await connector.close()
         return {"ok": result.ok, "data": result.data, "error": result.error}
 
+    async def node_odoo_action(self, config: dict, context: dict) -> dict:
+        connector = await _connector_factory(self.services, Provider.ODOO.value)
+        action = str(config.get("action", "search_read"))
+        model = str(_resolve_ref(config["model"], context))
+        try:
+            if action == "search_read":
+                result = await connector.search_read(
+                    model=model,
+                    domain=list(config.get("domain") or []),
+                    fields=list(config.get("fields") or []),
+                    limit=int(config.get("limit", 50)),
+                )
+            elif action == "create_record":
+                result = await connector.create_record(model=model, values=dict(config["values"]))
+            elif action == "write_record":
+                result = await connector.write_record(
+                    model=model,
+                    record_id=int(_resolve_ref(config["record_id"], context)),
+                    values=dict(config["values"]),
+                )
+            else:
+                raise ValueError(f"Unknown odoo action {action!r}")
+        finally:
+            if self.services.http_client is None:
+                await connector.close()
+        return {"ok": result.ok, "data": result.data, "error": result.error}
+
     async def node_slack_message(self, config: dict, context: dict) -> dict:
         connector = await _connector_factory(self.services, Provider.SLACK.value)
         try:
+            thread_ts = config.get("thread_ts")
             result = await connector.post_message(
-                channel=str(config["channel"]),
-                text=_resolve_ref(config.get("text", ""), context),
+                channel=str(_resolve_ref(config["channel"], context)),
+                text=str(_resolve_ref(config.get("text", ""), context)),
                 blocks=config.get("blocks"),
-                thread_ts=config.get("thread_ts"),
+                thread_ts=str(_resolve_ref(thread_ts, context)) if thread_ts is not None else None,
             )
         finally:
             if self.services.http_client is None:
@@ -237,15 +277,20 @@ class NodeExecutorRegistry:
                 select(Integration).where(
                     Integration.org_id == uuid.UUID(self.services.org_id),
                     Integration.provider == Provider.MCP.value,
-                    Integration.status == "connected",
+                    Integration.status == IntegrationStatus.CONNECTED.value,
                 )
             )
         ).scalar_one_or_none()
         if integration is None:
             raise RuntimeError("No connected 'mcp' integration for this organization")
         bridge = MCPBridge(self.services.org_id, dict(integration.config or {}))
+        raw_args = dict(config.get("arguments", {}))
+        resolved_args = {
+            key: _resolve_ref(val, context) if isinstance(val, str) else val
+            for key, val in raw_args.items()
+        }
         try:
-            result = await bridge.call_tool(str(config["tool"]), dict(config.get("arguments", {})))
+            result = await bridge.call_tool(str(config["tool"]), resolved_args)
         except MCPError as exc:
             return {"ok": False, "error": str(exc)}
         return {"ok": not result.is_error, "content": result.content}
@@ -256,10 +301,12 @@ class NodeExecutorRegistry:
         session = self.services.extra["session"]
         task = Task(
             org_id=uuid.UUID(self.services.org_id),
-            title=_resolve_ref(config.get("title", "Tarea automática"), context),
-            description=_resolve_ref(config.get("description", ""), context) or None,
+            title=str(_resolve_ref(config.get("title", "Tarea automática"), context)),
+            description=str(_resolve_ref(config.get("description", ""), context)) or None,
             priority=str(config.get("priority", "medium")),
-            metadata={"source": "workflow"},
+            assignee_type=str(config.get("assignee_type", "human")),
+            agent_label_authorized=bool(config.get("agent_label_authorized", False)),
+            metadata_={"source": "workflow"},
         )
         session.add(task)
         await session.flush()
@@ -283,8 +330,9 @@ class NodeExecutorRegistry:
         if self.services.create_notification is None:
             raise RuntimeError("Notification service not wired")
         user_id = _resolve_ref(config.get("user_id"), context)
-        title = _resolve_ref(config.get("title", "Notificación"), context)
-        body = _resolve_ref(config.get("body", ""), context)
+        title = str(_resolve_ref(config.get("title", "Notificación"), context))
+        body = str(_resolve_ref(config.get("body", ""), context))
+        task_id = _resolve_ref(config.get("task_id"), context)
         await self.services.create_notification(
             org_id=self.services.org_id,
             user_id=user_id,
@@ -292,7 +340,7 @@ class NodeExecutorRegistry:
             body=body,
             category=str(config.get("category", "workflow")),
             data={"source": "workflow"},
-            task_id=config.get("task_id"),
+            task_id=task_id,
             channels=list(config.get("channels") or ["in_app"]),
         )
         return {"ok": True, "notified": user_id}
@@ -304,13 +352,118 @@ class NodeExecutorRegistry:
         task_id = _resolve_ref(config.get("task_id"), context)
         if not task_id:
             raise ValueError("agent_task requires task_id")
+        goal = config.get("goal")
         result = await self.services.enqueue_agent_run(
             org_id=self.services.org_id,
             task_id=str(task_id),
             profile_name=config.get("profile"),
-            goal=config.get("goal"),
+            goal=str(_resolve_ref(goal, context)) if goal is not None else None,
         )
-        return {"ok": True, **result}
+        return {"ok": True, **(result or {})}
+
+
+def build_workflow_services(
+    session: Any,
+    org_id: str | uuid.UUID,
+    *,
+    user_id: str | uuid.UUID | None = None,
+    enqueue: Any = None,
+    http_client: Any = None,
+) -> WorkflowServices:
+    """Build a fully-wired ``WorkflowServices`` bundle for API, worker and webhooks."""
+    org_str = str(org_id)
+    default_user_str = str(user_id) if user_id else None
+
+    async def create_notification(
+        *,
+        org_id: str,
+        user_id: Any,
+        title: str,
+        body: str,
+        category: str,
+        data: dict[str, Any],
+        task_id: Any = None,
+        channels: list[str] | None = None,
+    ) -> None:
+        from app.db.models import Membership
+        from app.services.notification_router import NotificationRouter
+
+        target_user = str(user_id) if user_id else ""
+        if not target_user or target_user.startswith("{{"):
+            target_user = default_user_str or ""
+        if not target_user:
+            row = (
+                await session.execute(
+                    select(Membership.user_id)
+                    .where(
+                        Membership.org_id == uuid.UUID(org_str),
+                        Membership.role.in_(["OWNER", "ADMIN"]),
+                    )
+                    .order_by(Membership.created_at.asc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            target_user = str(row) if row else ""
+        if not target_user:
+            logger.warning("Workflow notify_user skipped (no target user_id in org %s)", org_str)
+            return
+
+        resolved_task_id = str(task_id) if task_id and not str(task_id).startswith("{{") else None
+        router = NotificationRouter(session, org_id)
+        await router.dispatch(
+            user_id=target_user,
+            title=title,
+            body=body,
+            category=category,
+            data=data,
+            task_id=resolved_task_id,
+            channels=channels,
+        )
+
+    async def enqueue_agent_run(
+        *,
+        org_id: str,
+        task_id: str,
+        profile_name: str | None = None,
+        goal: str | None = None,
+    ) -> dict[str, Any]:
+        from app.ai.agent_runtime import AgentRuntime, RuntimeDeps
+        from app.ai.tool_executor import OrgToolExecutor
+        from app.services.task_orchestrator import TaskOrchestrator
+
+        orchestrator = TaskOrchestrator(session, org_id)
+        run = await orchestrator.start_agent_run(
+            task_id,
+            requested_by=default_user_str,
+            profile_name=profile_name,
+            goal=goal,
+        )
+        await session.flush()
+        if enqueue is not None and settings.agent_execution_mode == "worker":
+            job_id = await enqueue(
+                "agent_run_execute",
+                org_id=str(org_id),
+                run_id=str(run.id),
+                user_id=default_user_str,
+            )
+            if job_id is not None:
+                return {"run_id": str(run.id), "status": run.status, "job_id": job_id}
+
+        executor = OrgToolExecutor(session, org_id, actor_user_id=default_user_str, http_client=http_client)
+        runtime = AgentRuntime(
+            session,
+            RuntimeDeps(tool_executor=executor, requested_by=default_user_str),
+        )
+        run = await runtime.execute_run(str(run.id))
+        return {"run_id": str(run.id), "status": run.status}
+
+    return WorkflowServices(
+        org_id=org_str,
+        create_notification=create_notification,
+        enqueue_agent_run=enqueue_agent_run,
+        http_client=http_client,
+        extra={"session": session},
+    )
 
 
 # --- helpers ------------------------------------------------------------------
@@ -331,23 +484,54 @@ def _safe(value: Any) -> Any:
         return str(value)
 
 
-def _resolve_ref(value: Any, context: dict[str, Any]) -> Any:
-    """Resolve ``{{input.path.to.key}}`` / ``{{nodes.<id>.path}}`` references."""
-    if not isinstance(value, str) or not value.startswith("{{") or not value.endswith("}}"):
-        return value
-    path = value[2:-2].strip()
-    parts = path.split(".")
+def _lookup_ref(path: str, context: dict[str, Any]) -> tuple[bool, Any]:
+    parts = [part.strip() for part in path.split(".") if part.strip()]
+    if not parts:
+        return False, None
     root = parts[0]
-    scope = context.get(root) if root in ("input", "nodes") else None
+    nodes_scope = context.get("nodes") or {}
+    if root in ("input", "nodes"):
+        scope = context.get(root)
+        rest = parts[1:]
+    elif isinstance(nodes_scope, dict) and root in nodes_scope:
+        scope = nodes_scope[root]
+        rest = parts[1:]
+    else:
+        return False, None
+
     if scope is None:
-        return value
+        return False, None
     current: Any = scope
-    for part in parts[1:]:
-        if isinstance(current, dict):
-            current = current.get(part)
+    for part in rest:
+        if isinstance(current, dict) and part in current:
+            current = current[part]
         else:
-            return value
-    return current
+            return False, None
+    return True, current
+
+
+def _resolve_ref(value: Any, context: dict[str, Any]) -> Any:
+    """Resolve ``{{input.path}}``, ``{{nodes.<id>.path}}`` and ``{{<id>.path}}`` refs.
+
+    Supports both full-string typed references and partial interpolation inside
+    larger strings (e.g. ``"🚨 {{input.title}}"``).
+    """
+    if not isinstance(value, str) or "{{" not in value:
+        return value
+
+    stripped = value.strip()
+    full_match = _REF_RE.fullmatch(stripped)
+    if full_match:
+        found, resolved = _lookup_ref(full_match.group(1), context)
+        return resolved if found else value
+
+    def _replace(match: re.Match[str]) -> str:
+        found, resolved = _lookup_ref(match.group(1), context)
+        if not found or resolved is None:
+            return match.group(0)
+        return str(resolved)
+
+    return _REF_RE.sub(_replace, value)
 
 
 __all__ = [
@@ -355,5 +539,6 @@ __all__ = [
     "NodeExecutorRegistry",
     "UnknownNodeTypeError",
     "WorkflowServices",
+    "build_workflow_services",
     "resolve_connector_for",
 ]

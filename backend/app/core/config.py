@@ -66,6 +66,9 @@ class Settings(BaseSettings):
     # --- Watchdog ---
     watchdog_stale_minutes: int = 15
 
+    # --- Execution mode ---
+    agent_execution_mode: str = "inline"  # "inline" (tests/dev sin worker) | "worker" (ARQ)
+
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"

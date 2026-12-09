@@ -6,7 +6,9 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.ai.agent_runtime import AgentRuntime, RuntimeDeps
+from app.ai.tool_executor import OrgToolExecutor
 from app.api.deps import TenantContext, get_tenant_context
+from app.core.config import settings
 from app.schemas import ApprovalCreate, ApprovalDecision, ApprovalList, ApprovalRead
 from app.services.approval_service import (
     ApprovalAlreadyDecided,
@@ -14,6 +16,7 @@ from app.services.approval_service import (
     ApprovalService,
 )
 from app.services.notification_router import NotificationRouter
+from app.workers.arq_worker import enqueue_job
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/approvals", tags=["approvals"])
@@ -23,13 +26,35 @@ def _service(context: TenantContext) -> ApprovalService:
     return ApprovalService(context.session, context.org_id)
 
 
-def _inline_resumer(context: TenantContext):
-    """Resume a paused run inside this request's RLS-bound session."""
+def _resumer(context: TenantContext):
+    """Resume a paused run via ARQ worker (when enabled) or inline with real OrgToolExecutor."""
 
     async def enqueue(name: str, **kwargs) -> str | None:
         if name != "agent_resume":
             return None
-        runtime = AgentRuntime(context.session, RuntimeDeps(notifier=_notifier(context)))
+        if settings.agent_execution_mode == "worker":
+            job_id = await enqueue_job(
+                "agent_resume",
+                org_id=str(kwargs["org_id"]),
+                run_id=str(kwargs["run_id"]),
+                approved=bool(kwargs["approved"]),
+                note=kwargs.get("note"),
+                user_id=str(context.user_id),
+            )
+            if job_id is not None:
+                return job_id
+
+        executor = OrgToolExecutor(context.session, context.org_id, actor_user_id=context.user_id)
+        mcp_tools = {spec.name: spec for spec in await executor.discover_mcp_tools()}
+        runtime = AgentRuntime(
+            context.session,
+            RuntimeDeps(
+                tool_executor=executor,
+                notifier=_notifier(context),
+                extra_tools=mcp_tools,
+                requested_by=str(context.user_id),
+            ),
+        )
         run = await runtime.resume_run(
             kwargs["run_id"], approved=kwargs["approved"], decision_note=kwargs.get("note")
         )
@@ -42,7 +67,7 @@ def _notifier(context: TenantContext):
     async def notify(event: str, payload: dict) -> None:
         service = NotificationRouter(context.session, context.org_id)
         await service.dispatch(
-            user_id=context.user_id,
+            user_id=payload.get("user_id") or context.user_id,
             title=f"Evento de agente: {event}",
             body=str(payload.get("summary") or payload.get("approval_title") or ""),
             category="agent",
@@ -99,7 +124,7 @@ async def decide_approval(
     """Approve or reject; paused agent runs resume immediately (inline)."""
     try:
         approval = await ApprovalService(
-            context.session, context.org_id, enqueue=_inline_resumer(context)
+            context.session, context.org_id, enqueue=_resumer(context)
         ).decide(
             approval_id,
             decided_by=context.user_id,
