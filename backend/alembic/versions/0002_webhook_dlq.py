@@ -13,9 +13,9 @@ here. Re-running is safe either way.
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
 from sqlalchemy.dialects import postgresql as pg
 
+from alembic import op
 from app.db import rls
 
 revision: str = "0002"
@@ -88,8 +88,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(f"DROP POLICY IF EXISTS tenant_isolation ON {_TABLE}")
-    op.execute(f"ALTER TABLE {_TABLE} NO FORCE ROW LEVEL SECURITY")
-    op.execute(f"ALTER TABLE {_TABLE} DISABLE ROW LEVEL SECURITY")
     if _table_exists():
+        op.execute(f"DROP POLICY IF EXISTS tenant_isolation ON {_TABLE}")
+        op.execute(f"ALTER TABLE {_TABLE} NO FORCE ROW LEVEL SECURITY")
+        op.execute(f"ALTER TABLE {_TABLE} DISABLE ROW LEVEL SECURITY")
         op.drop_table(_TABLE)

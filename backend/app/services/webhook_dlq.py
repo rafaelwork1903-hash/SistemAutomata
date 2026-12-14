@@ -118,7 +118,11 @@ class WebhookDLQService:
         return list(result.scalars()), int(total)
 
     async def retry_delivery(
-        self, delivery_id: str | uuid.UUID, processor: RetryProcessor
+        self,
+        delivery_id: str | uuid.UUID,
+        processor: RetryProcessor,
+        *,
+        actor_user_id: str | uuid.UUID | None = None,
     ) -> WebhookDelivery:
         """Re-execute a delivery once via ``processor`` and record the outcome.
 
@@ -156,7 +160,8 @@ class WebhookDLQService:
         await record_audit(
             self.session,
             org_id=self.org_id,
-            actor_type=ActorType.SYSTEM.value,
+            actor_user_id=actor_user_id,
+            actor_type=ActorType.USER.value if actor_user_id else ActorType.SYSTEM.value,
             action=action,
             resource_type="webhook_delivery",
             resource_id=delivery.id,
@@ -170,11 +175,30 @@ class WebhookDLQService:
         await self.session.flush()
         return delivery
 
-    async def discard_delivery(self, delivery_id: str | uuid.UUID) -> None:
+    async def discard_delivery(
+        self,
+        delivery_id: str | uuid.UUID,
+        *,
+        actor_user_id: str | uuid.UUID | None = None,
+    ) -> None:
         """Drop a delivery from the queue (manual discard of dead events)."""
         delivery = await self.session.get(WebhookDelivery, uuid.UUID(str(delivery_id)))
         if delivery is None or delivery.org_id != self.org_id:
             raise WebhookDeliveryNotFound(f"Delivery {delivery_id} not found")
+        await record_audit(
+            self.session,
+            org_id=self.org_id,
+            actor_user_id=actor_user_id,
+            actor_type=ActorType.USER.value if actor_user_id else ActorType.SYSTEM.value,
+            action="webhook.dlq.discarded",
+            resource_type="webhook_delivery",
+            resource_id=delivery.id,
+            data={
+                "provider": delivery.provider,
+                "event_type": delivery.event_type,
+                "status": delivery.status,
+            },
+        )
         await self.session.delete(delivery)
         await self.session.flush()
 
@@ -209,7 +233,7 @@ class WebhookDLQService:
                 counts = await WebhookDLQService.process_due_retries_org(
                     org_id, processor_factory, limit_per_org=limit_per_org
                 )
-            except Exception:  # noqa: BLE001 - one org must not block the sweep
+            except Exception:
                 logger.exception("DLQ sweep failed for org %s", org_id)
                 continue
             for key in ("retried", "succeeded", "failed", "dead_lettered"):

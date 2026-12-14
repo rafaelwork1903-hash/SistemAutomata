@@ -109,3 +109,18 @@
   3. **Contrastar claves JSON dinámicas (`JSONB`) contra el backend:** antes de leer claves como `token_usage`, `output` o `metadata` en frontend, revisar exactamente qué llaves escribe el backend Python.
   4. **No anidar capacidades independientes detrás de `push.supported`:** el envío de pruebas `in_app`/`email`/`slack` debe renderizarse siempre, independientemente del soporte Web Push del navegador.
   5. **Validar objetos JSON estrictamente:** tras `JSON.parse`, comprobar `typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)`.
+
+---
+
+## INC-010 — Commit roto en `main`, 19 errores Ruff, brecha RBAC y entrega incompleta en Fase 2A (2026-12-14)
+
+- **Síntoma:** El commit `a34ef58` (`"webhook"`) fue subido directamente a `origin/main` sin pasar `ruff`/`pytest` y dejó Fase 2A a la mitad:
+  1. `backend/app/api/v1/webhooks.py` borró accidentalmente `_verify_github_signature` (rompiendo la colección de `pytest` con `ImportError`), dejó variables sin definir (`raw_payload` en `slack_interactions` e `integration` en `_handle_github`), capturaba `payload=None` en la DLQ sin hacer `await session.commit()` y ejecutaba `record_audit` en un bloque `finally:` incluso tras fallo de DB.
+  2. `backend/app/api/v1/dlq.py` importaba `require_admin` pero usaba `Depends(get_tenant_context)` en los 3 endpoints (repitiendo `INC-005`: cualquier `VIEWER`/`MEMBER` podía leer/reintentar/borrar la DLQ), e importaba funciones inexistentes (`_handle_linear`, `_handle_trigger_workflow`) con firmas incompatibles.
+  3. Toda la segunda mitad del checklist de Fase 2A (Partes 3 y 4: `DigestService`, crons ARQ, `POST /api/v1/orgs/digest/send`, tests unitarios/E2E y actualización de `docs/PROJECT_STATUS.md`) quedó sin implementar.
+- **Regla preventiva obligatoria:**
+  1. **Nunca hacer commit ni push sin correr antes** `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` exigiendo **0 errores**.
+  2. **Nunca pushear código de feature directo a `main`:** trabajar siempre en la rama indicada en `docs/PROJECT_STATUS.md`, usar Conventional Commits (`feat:`, `fix:`, `docs:`) y abrir PR.
+  3. **Verificar RBAC en cada endpoint nuevo:** si un endpoint es administrativo (como `/webhooks/dlq` o `/orgs/digest/send`), confirmar que la firma usa `Depends(require_admin)` — nunca `get_tenant_context`.
+  4. **Verificar contratos de replay y persistencia DLQ:** guardar siempre el payload real sanitizado, ejecutar `await session.commit()` después de capturar el fallo y compartir una única función de replay (`replay_webhook_delivery`) con firmas verificadas.
+  5. **No marcar una tarea como terminada hasta completar el 100% del checklist** (incluyendo tests y actualización de `docs/PROJECT_STATUS.md`).

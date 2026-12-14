@@ -3,8 +3,8 @@
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
 **Última actualización:** 2026-12-14  
-**Rama principal:** `main` (`99a4c38`, PR #4 de Hito 1C PR A mergeado; PR B de Hito 1C auditado y corregido en `feat/hito-1c-frontend-ux`)  
-**Estado general:** **Fase 1 (Hito 1A + Hito 1B + Hito 1C PR A y PR B) completada y auditada** (Backend: `ruff check .` 0 errores, 66 unit + 27 integration/RLS tests; Frontend: `typecheck`, `lint` 0 errores/warnings y `next build` 15/15 rutas). **Siguiente tarea activa en cola:** **Fase 2A — DLQ de Webhooks con Reintentos + Digests Programados (ARQ Cron)** en rama `feat/fase-2a-dlq-digests`.
+**Rama principal:** `main` (PR #5 de Hito 1C PR B mergeado en `d11dfda`; commit `a34ef58` de Fase 2A Partes 1–2 rescatado y auditado en `feat/fase-2a-dlq-digests`)  
+**Estado general:** **Fase 1 completada y mergeada**. **Fase 2A al 50%:** Partes 1 y 2 (modelo `WebhookDelivery`, migración `0002`, RLS, `WebhookDLQService`, endpoints `require_admin` y replay real) auditadas y corregidas. **Siguiente tarea activa en cola:** **Cierre de Fase 2A (Partes 3 y 4: Digests Programados, ARQ Crons y Pruebas)** en rama `feat/fase-2a-dlq-digests`.
 
 ---
 
@@ -17,7 +17,7 @@
 | **Hito 1B** | App Web Next.js 15, creador de tareas Humano/IA, aprobaciones, PWA Web Push y editor visual React Flow | ✅ Completado (auditado) | 100% |
 | **Hito 1C (PR A)** | Backend operativo E2E: `OrgToolExecutor` real + MCP, `RiskLevel`, webhooks Slack/GitHub, SSE, `AuditLog`, CI | ✅ Completado (PR #4 mergeado) | 100% |
 | **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | ✅ Completado (auditado y corregido) | 100% |
-| **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | 📋 En cola (próxima tarea) | 0% |
+| **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | 🔧 En progreso (Partes 1–2 listas; faltan Partes 3–4) | 50% |
 | **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ⏳ Pendiente | 0% |
 | **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | ⏳ Pendiente | 0% |
 | **Fase 3** | App móvil nativa/Expo opcional (FCM/APNs), SSO/SAML, facturación y OpenTelemetry | ⏳ Pendiente | 0% |
@@ -103,44 +103,38 @@
 
 ---
 
-## Próxima Tarea en Cola — Fase 2A: DLQ de Webhooks con Reintentos + Digests Programados
+## Próxima Tarea en Cola — Cierre de Fase 2A (Partes 3 y 4: Digests Programados, ARQ Crons y Pruebas)
 
-> **Rama de trabajo:** `feat/fase-2a-dlq-digests` (crear desde `main` una vez mergeado `feat/hito-1c-frontend-ux`)  
-> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (especialmente `INC-002`, `INC-004`, `INC-005`, `INC-008`, `INC-009`) y respetar estrictamente RLS (`FORCE ROW LEVEL SECURITY` + `org_id`) en toda tabla nueva.
+> **Rama de trabajo:** `feat/fase-2a-dlq-digests` (continuar sobre el commit de rescate de auditoría — **NO** pushear directo a `main`)  
+> **Reglas obligatorias:** Leer `AGENTS.md` y `docs/LESSONS_LEARNED.md` (especialmente **`INC-010`**, `INC-002`, `INC-004`, `INC-005`, `INC-008`). Correr `ruff check .` y `pytest tests/unit -v` antes de commitear.
 
-### Parte 1 — Modelo de Datos + Migración Alembic `0002` + RLS
-- [ ] **[NEW]** `backend/app/db/models/webhook_dlq.py` (y exportar en `backend/app/db/models/__init__.py`) — Modelo `WebhookDelivery` (`__tablename__ = "webhook_deliveries"`, `OrgScopedMixin`, `TimestampMixin`):
-  - `id: UUID`, `provider: str` (`linear` | `slack` | `github` | `workflow`), `event_type: str`, `endpoint_path: str`, `headers: JSONB` (solo cabeceras seguras, **nunca** guardar firmas/secretos ni tokens crudos), `payload: JSONB`, `status: str` (`pending` | `retrying` | `succeeded` | `dead_letter`), `attempts: int` (default 0), `max_attempts: int` (default 5), `next_retry_at: DateTime(tz) | None`, `last_error: Text | None`, `processed_at: DateTime(tz) | None`.
-- [ ] `backend/app/db/rls.py` — Añadir `"webhook_deliveries"` a `RLS_TABLES`.
-- [ ] **[NEW]** `backend/alembic/versions/0002_webhook_dlq.py` (`down_revision = "0001"`) — Crear tabla `webhook_deliveries` + índices `(org_id, status, next_retry_at)` + `GRANT SELECT, INSERT, UPDATE, DELETE` a `APP_ROLE` + `ENABLE/FORCE ROW LEVEL SECURITY` y política `tenant_isolation` (y `downgrade()` limpio).
+### Parte 1 — Modelo de Datos + Migración Alembic `0002` + RLS (✅ Auditado y corregido)
+- [x] `backend/app/db/models/webhook_dlq.py` (exportado en `backend/app/db/models/__init__.py`) — Modelo `WebhookDelivery` (`webhook_deliveries`, `OrgScopedMixin`, `TimestampMixin`).
+- [x] `backend/app/db/rls.py` — `"webhook_deliveries"` añadido a `RLS_TABLES` + helper `table_rls_statements`.
+- [x] `backend/alembic/versions/0002_webhook_dlq.py` (`down_revision = "0001"`) — Tabla, índices, grants a `APP_ROLE`, `FORCE ROW LEVEL SECURITY` y `downgrade()` idempotente.
 
-### Parte 2 — Servicio DLQ y Reintentos Exponenciales
-- [ ] **[NEW]** `backend/app/services/webhook_dlq.py` (`from __future__ import annotations`):
-  - `WebhookDLQService(session, org_id)`:
-    - `enqueue_failed(provider, event_type, endpoint_path, payload, error, headers=None, max_attempts=5)` → crea registro `status="pending"`, `attempts=1`, `next_retry_at = now + 60s` (backoff exponencial: `60 * 2**(attempts - 1)` segundos, tope 3600s).
-    - `list_deliveries(status=None, provider=None, offset=0, limit=50)` → listado filtrado explícitamente por `org_id`.
-    - `retry_delivery(delivery_id, processor)` → re-ejecuta el evento; si funciona marca `status="succeeded"` y `processed_at=now`; si falla incrementa `attempts` y, si `attempts >= max_attempts`, pasa a `status="dead_letter"` + emite notificación a `OWNER`/`ADMIN` y `record_audit`.
-    - `process_due_retries(processor)` → busca entregas vencidas (`status in ("pending", "retrying")` y `next_retry_at <= now`) por cada organización activa en `tenant_session(org_id)`.
-- [ ] `backend/app/api/v1/webhooks.py` — Si falla el procesamiento interno (no 401/404 de firma inválida) en `linear_webhook`, `github_webhook`, `slack_interactions` o `trigger_workflow`, capturar en `WebhookDLQService.enqueue_failed(...)`, registrar `record_audit` y devolver respuesta controlada sin perder el evento.
-- [ ] `backend/app/api/v1/webhooks.py` (o nuevo router `dlq.py` registrado en `router.py`) — Endpoints autenticados **`require_admin`**:
-  - `GET /api/v1/webhooks/dlq` (filtros `status`, `provider`, paginación `offset`/`limit`).
-  - `POST /api/v1/webhooks/dlq/{delivery_id}/retry` (reintento manual con `record_audit`).
-  - `DELETE /api/v1/webhooks/dlq/{delivery_id}` (descartar entrega muerta con `record_audit`).
+### Parte 2 — Servicio DLQ y Reintentos Exponenciales (✅ Auditado y corregido)
+- [x] `backend/app/services/webhook_dlq.py` — `WebhookDLQService` (`enqueue_failed`, `list_deliveries`, `retry_delivery` con `actor_user_id`, `discard_delivery` con `record_audit`, `process_due_retries`, `process_due_retries_org`, notificación a `OWNER`/`ADMIN` en `dead_letter`).
+- [x] `backend/app/api/v1/webhooks.py` — Captura DLQ con payload real + `commit()` tras fallo interno, sanitización de cabeceras, `_verify_github_signature` restaurado y helper único `replay_webhook_delivery(session, org_id, delivery)`.
+- [x] `backend/app/api/v1/dlq.py` (registrado en `router.py`) — `GET /api/v1/webhooks/dlq`, `POST /api/v1/webhooks/dlq/{delivery_id}/retry`, `DELETE /api/v1/webhooks/dlq/{delivery_id}` protegidos con **`Depends(require_admin)`** + `default_processor_factory(session, org_id)` reutilizable desde ARQ.
 
-### Parte 3 — Digests y Reportes Programados (ARQ Cron)
+### Parte 3 — Digests y Reportes Programados (ARQ Cron) — ⏳ PENDIENTE
 - [ ] **[NEW]** `backend/app/services/digest_service.py` (`from __future__ import annotations`):
   - `DigestService(session, org_id)`:
-    - `build_org_digest(window_hours: int = 24) -> dict`: agrega métricas reales de la organización en la ventana (`tasks_created`, `tasks_completed`, `tasks_blocked`, `agent_runs_succeeded`, `agent_runs_failed`, `approvals_pending`, `webhook_dead_letters`) y genera resumen legible (opcionalmente enriquecido vía `LLMRouter` si hay proveedor configurado, con fallback determinista en texto claro sin LLM).
-    - `send_org_digest(channels=None, window_hours=24)`: despacha el digest a todos los `OWNER`/`ADMIN` de la org vía `NotificationRouter` (canales configurados en `org.settings.get("digest", {}).get("channels", ["in_app", "email", "slack"])`), registra `record_audit(..., action="digest.sent")` y actualiza `org.settings["digest"]["last_sent_at"]`.
-  - `DigestService.run_scheduled_sweep()`: itera organizaciones activas con `org.settings.get("digest", {}).get("enabled") is True` y verifica si corresponde enviar según `frequency` (`"daily"` / `"weekly"`) y `last_sent_at`.
-- [ ] `backend/app/workers/arq_worker.py` — Registrar jobs `webhook_dlq_sweep` (cron cada 5 min) y `digest_sweep` (cron cada hora) en `WorkerSettings.functions` y `WorkerSettings.cron_jobs`.
-- [ ] `backend/app/api/v1/orgs.py` — Añadir endpoint `POST /api/v1/orgs/digest/send` (`require_admin`, opcional `window_hours: int = Query(default=24, ge=1, le=168)`) para disparar un digest ejecutivo bajo demanda.
+    - `build_org_digest(window_hours: int = 24) -> dict`: agrega métricas reales de la organización en la ventana (`tasks_created`, `tasks_completed`, `tasks_blocked`, `agent_runs_succeeded`, `agent_runs_failed`, `approvals_pending`, `webhook_dead_letters`) filtrando explícitamente por `org_id` y genera resumen legible (opcionalmente enriquecido vía `LLMRouter` si hay API key configurada, con fallback determinista en texto claro sin LLM).
+    - `send_org_digest(channels=None, window_hours=24, actor_user_id=None)`: despacha el digest a todos los `OWNER`/`ADMIN` de la org vía `NotificationRouter` (canales de `org.settings.get("digest", {}).get("channels", ["in_app", "email", "slack"])`), registra `record_audit(..., action="digest.sent", resource_type="organization", resource_id=org.id)` y actualiza `org.settings = {**org.settings, "digest": {**(org.settings.get("digest") or {}), "last_sent_at": now.isoformat()}}`.
+  - `DigestService.run_scheduled_sweep(now=None)`: itera organizaciones activas con `org.settings.get("digest", {}).get("enabled") is True` y verifica si corresponde enviar según `frequency` (`"daily"` ≥ 24h / `"weekly"` ≥ 168h) y `last_sent_at` (en `tenant_session(org_id)` por cada org).
+- [ ] `backend/app/workers/arq_worker.py` — Registrar jobs:
+  - `webhook_dlq_sweep(ctx)` llamando a `WebhookDLQService.process_due_retries(default_processor_factory)` (importado de `app.api.v1.dlq`) con cron cada 5 minutos (`minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}`).
+  - `digest_sweep(ctx)` llamando a `DigestService.run_scheduled_sweep()` con cron cada hora (`minute={0}`).
+  - Añadir ambos a `WorkerSettings.functions`, `WorkerSettings.cron_jobs` y `__all__`.
+- [ ] `backend/app/api/v1/orgs.py` — Añadir endpoint `POST /api/v1/orgs/digest/send` (`Depends(require_admin)`, `window_hours: int = Query(default=24, ge=1, le=168)`, `channels: list[str] | None = Query(default=None)`) llamando a `DigestService(context.session, context.org_id).send_org_digest(...)`.
 
-### Parte 4 — Pruebas y Verificación Obligatoria
-- [ ] **[NEW]** `backend/tests/unit/test_fase2a_dlq_digest.py` — Tests unitarios para backoff exponencial, transición a `dead_letter` al agotar `max_attempts`, armado determinista del digest sin LLM y programación `daily`/`weekly`.
-- [ ] **[NEW]** `backend/tests/integration/test_fase2a_e2e.py` — Tests de integración contra PostgreSQL + RLS: aislamiento multi-tenant de `webhook_deliveries`, RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`) en `/api/v1/webhooks/dlq`, reintento manual y `POST /api/v1/orgs/digest/send`.
+### Parte 4 — Pruebas y Verificación Obligatoria — ⏳ PENDIENTE
+- [ ] **[NEW]** `backend/tests/unit/test_fase2a_dlq_digest.py` — Tests unitarios para `next_retry_delay` (backoff exponencial 60 → 120 → 240 → ... tope 3600), transición a `dead_letter` al agotar `max_attempts`, `replay_webhook_delivery` / `_safe_headers`, armado determinista del digest sin LLM y programación `daily`/`weekly` (`run_scheduled_sweep`).
+- [ ] **[NEW]** `backend/tests/integration/test_fase2a_e2e.py` — Tests de integración contra PostgreSQL + RLS: aislamiento multi-tenant de `webhook_deliveries` entre `tenant` y `second_tenant`, RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`/`202`/`204`) en `/api/v1/webhooks/dlq`, captura real en DLQ + reintento manual con `AuditLog` y `POST /api/v1/orgs/digest/send` (verificando `require_admin` y `AuditLog`).
 - [ ] Verificación Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**.
-- [ ] Documentación: actualizar `docs/PROJECT_STATUS.md`, `docs/LESSONS_LEARNED.md` (si aplica) y `.env.example` (si se añaden variables).
+- [ ] Documentación: marcar estos ítems `[x]` en `docs/PROJECT_STATUS.md`, subir entrada a **Bitácora de Avances**, actualizar `docs/LESSONS_LEARNED.md` si aplica.
 - [ ] GitHub: commit Conventional Commits en `feat/fase-2a-dlq-digests`, `git push -u origin feat/fase-2a-dlq-digests`, abrir PR contra `main` y confirmar GitHub Actions CI en verde.
 
 ---
@@ -159,6 +153,15 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-14 — Auditoría y Rescate de Fase 2A Partes 1–2 (`feat/fase-2a-dlq-digests`, Antigravity)
+- **Contexto:** Revisión del commit `a34ef58` (`"webhook"`), que subió Partes 1 y 2 de Fase 2A directo a `origin/main` sin pasar `ruff`/`pytest` y dejó sin implementar Partes 3 y 4.
+- **Errores detectados y corregidos (registrados en `INC-010` de `docs/LESSONS_LEARNED.md`):**
+  1. `backend/app/api/v1/webhooks.py`: restaurado `_verify_github_signature` (que rompía `pytest` con `ImportError`), corregidos `NameError` (`raw_payload`, `integration`), persistencia real de `payload` + `await session.commit()` al capturar en DLQ, `record_audit` sacado de `finally:`, y creada función unificada `replay_webhook_delivery(session, org_id, delivery)`.
+  2. `backend/app/api/v1/dlq.py`: corregida brecha RBAC (`Depends(require_admin)` en los 3 endpoints), limpieza de imports, validación `uuid.UUID` en `delivery_id`, conexión a `replay_webhook_delivery` vía `default_processor_factory` y propagación de `actor_user_id`.
+  3. `backend/app/services/webhook_dlq.py` y `backend/alembic/versions/0002_webhook_dlq.py`: añadido `record_audit` en `discard_delivery` + `actor_user_id` en `retry_delivery`, `downgrade()` protegido con `_table_exists()` y eliminados los 19 errores de Ruff.
+- **Pruebas:** `ruff check .` (**0 errores**), `pytest tests/unit -v` (**66 passed**), `pytest tests/integration --collect-only` (**27 tests**), imports de `app.main` y `app.workers.arq_worker` OK.
+- **Siguiente paso recomendado:** Subir este rescate para restaurar verde en CI y que el agente programador complete **Partes 3 y 4 de Fase 2A** (`DigestService`, crons ARQ, `POST /api/v1/orgs/digest/send` y tests unit/integración).
 
 ### 2026-12-14 — Auditoría y Corrección de Hito 1C (PR B) + Planificación Fase 2A (`feat/hito-1c-frontend-ux`, Antigravity)
 - **Contexto:** Auditoría línea por línea del trabajo de Hito 1C PR B (`5934752`, `24b15df`) antes de mergear a `main` y dejar especificada **Fase 2A** para el siguiente agente.
