@@ -29,6 +29,7 @@ RLS_TABLES: tuple[str, ...] = (
     "integrations",
     "audit_logs",
     "push_subscriptions",
+    "webhook_deliveries",
 )
 
 APP_ROLE = "sistemautomata_app"
@@ -96,14 +97,21 @@ def _policy(table: str) -> str:
     return f"CREATE POLICY tenant_isolation ON {table} USING {predicate} WITH CHECK {predicate}"
 
 
+def table_rls_statements(table: str) -> list[str]:
+    """Idempotent RLS activation statements for a single org-scoped table."""
+    return [
+        f"DROP POLICY IF EXISTS tenant_isolation ON {table}",
+        f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY",
+        f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY",
+        _policy(table),
+    ]
+
+
 def enable_rls_statements() -> list[str]:
     """Ordered DDL to activate tenant isolation on every org-scoped table."""
     stmts: list[str] = []
     for table in RLS_TABLES:
-        stmts.append(f"DROP POLICY IF EXISTS tenant_isolation ON {table}")
-        stmts.append(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
-        stmts.append(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
-        stmts.append(_policy(table))
+        stmts.extend(table_rls_statements(table))
     return stmts
 
 
@@ -127,4 +135,5 @@ __all__ = [
     "grants_statements",
     "quote_ident",
     "quote_literal",
+    "table_rls_statements",
 ]

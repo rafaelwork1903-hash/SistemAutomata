@@ -6,6 +6,7 @@ from app.api.v1 import (
     agents,
     approvals,
     auth,
+    dlq,
     events,
     integrations,
     notifications,
@@ -28,6 +29,7 @@ for module_router in (
     events.router,
     integrations.router,
     webhooks.router,
+    dlq.router,
 ):
     api_router.include_router(module_router)
 

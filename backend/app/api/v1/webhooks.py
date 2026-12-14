@@ -33,6 +33,8 @@ from app.db.models import (
     RunStatus,
     Task,
     TaskStatus,
+    WebhookDelivery,
+    WebhookDeliveryStatus,
     Workflow,
     WorkflowRun,
 )
@@ -44,6 +46,7 @@ from app.services.approval_service import (
 )
 from app.services.audit_service import record_audit
 from app.services.task_orchestrator import TaskOrchestrator
+from app.services.webhook_dlq import WebhookDLQService
 from app.workers.arq_worker import enqueue_job
 from app.workflows.dag_engine import DAGEngine
 from app.workflows.node_executors import NodeExecutorRegistry, build_workflow_services
@@ -108,15 +111,55 @@ def _verify_slack_signature(
     return hmac.compare_digest(signature, expected)
 
 
-def _verify_github_signature(
-    webhook_secret: str | None,
-    body_bytes: bytes,
-    signature: str | None,
-) -> bool:
-    if not webhook_secret or not signature or not signature.startswith("sha256="):
-        return False
-    expected = "sha256=" + hmac.new(webhook_secret.encode(), body_bytes, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(signature, expected)
+async def _capture_dlq(
+    session,
+    org_id: str | uuid.UUID,
+    provider: str,
+    event_type: str,
+    endpoint_path: str,
+    payload: dict[str, Any] | None,
+    error: str | Exception,
+    headers: dict[str, str] | None = None,
+    max_attempts: int = 5,
+) -> WebhookDelivery | None:
+    """Persist a failed webhook event to the DLQ and record an audit entry.
+
+    RLS on ``webhook_deliveries`` is enforced by the session's tenant context
+    (``set_rls_org`` is applied by callers before reaching this helper).
+    Safe headers only are stored — signatures/credentials are stripped below.
+    """
+    try:
+        dlq = WebhookDLQService(session, org_id)
+        safe_headers: dict[str, str] = {}
+        if headers:
+            for key in ("content-type", "user-agent", "x-github-event", "x-slack-request-timestamp"):
+                if key in headers:
+                    safe_headers[key] = str(headers[key])
+        return await dlq.enqueue_failed(
+            provider=provider,
+            event_type=event_type,
+            endpoint_path=endpoint_path,
+            payload=payload or {},
+            error=str(error)[:500],
+            headers=safe_headers,
+            max_attempts=max_attempts,
+        )
+    except Exception as exc:  # noqa: BLE001 - DLQ capture must never kill the webhook
+        logger.warning("DLQ capture failed: %s", exc)
+        return None
+    finally:
+        await record_audit(
+            session,
+            org_id=org_id,
+            actor_type=ActorType.SYSTEM.value,
+            action="webhook.captured_dlq",
+            resource_type="webhook_delivery",
+            data={
+                "provider": provider,
+                "event_type": event_type,
+                "endpoint": endpoint_path,
+            },
+        )
 
 
 @router.post("/workflow/{token}", status_code=status.HTTP_202_ACCEPTED)
@@ -153,6 +196,24 @@ async def trigger_workflow(token: str, request: Request, session: AsyncSession =
         run.error = str(exc)[:500]
         run.finished_at = datetime.now(UTC)
         await session.commit()
+        try:
+            headers = {
+                k.lower(): str(v)
+                for k, v in dict(request.headers or {}).items()
+                if k.lower() not in ("authorization", "cookie", "x-hub-signature-256", "x-slack-signature", "x-linear-signature")
+            }
+            await _capture_dlq(
+                session,
+                workflow.org_id,
+                "workflow",
+                "trigger_workflow",
+                f"/webhooks/workflow/{token}",
+                payload,
+                exc,
+                headers=headers,
+            )
+        except Exception:  # noqa: BLE001 - DLQ capture must never kill the webhook
+            logger.warning("DLQ capture failed for workflow webhook %s", token)
         return {"run_id": str(run.id), "status": run.status}
 
     run.status = summary["status"]
@@ -179,66 +240,105 @@ async def linear_webhook(request: Request, session: AsyncSession = Depends(get_d
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid org header") from exc
 
     await set_rls_org(session, org_id)
-    integration = (
-        await session.execute(
-            select(Integration).where(
-                Integration.org_id == org_id,
-                Integration.provider == "linear",
-                Integration.status == "connected",
-            )
-        )
-    ).scalar_one_or_none()
-    if integration is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Linear integration")
-
-    secret = (integration.config or {}).get("webhook_secret")
-    if secret:
-        signature = request.headers.get("x-linear-signature", "")
-        body = await request.body()
-        expected = hmac.new(secret.encode(), body, "sha256").hexdigest()
-        if not hmac.compare_digest(signature, expected):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature")
-
     try:
-        payload: dict = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON") from exc
+        integration = (
+            await session.execute(
+                select(Integration).where(
+                    Integration.org_id == org_id,
+                    Integration.provider == "linear",
+                    Integration.status == "connected",
+                )
+            )
+        ).scalar_one_or_none()
+        if integration is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No Linear integration")
 
-    issue = payload.get("data") or {}
-    issue_id = str(issue.get("id") or "")
-    if not issue_id:
-        return {"processed": 0}
+        secret = (integration.config or {}).get("webhook_secret")
+        if secret:
+            signature = request.headers.get("x-linear-signature", "")
+            body = await request.body()
+            expected = hmac.new(secret.encode(), body, "sha256").hexdigest()
+            if not hmac.compare_digest(signature, expected):
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid signature")
 
-    tasks = (
-        await session.execute(select(Task).where(Task.linear_issue_id == issue_id, Task.org_id == org_id))
-    ).scalars().all()
-    updated = 0
-    state_name = str(issue.get("state", {}).get("name", "")).lower()
-    mapping = {"done": "done", "completed": "done", "canceled": "cancelled", "cancelled": "cancelled"}
-    ai_label_name = str((integration.config or {}).get("ai_label", "ai-agent")).lower()
-    raw_labels = issue.get("labels")
-    has_labels_payload = isinstance(raw_labels, list)
-    label_names = (
-        {str(lbl.get("name", "")).lower() for lbl in raw_labels if isinstance(lbl, dict)}
-        if has_labels_payload
-        else set()
-    )
-    for task in tasks:
-        changed = False
-        if state_name in mapping:
-            task.status = mapping[state_name]
-            if mapping[state_name] == "done" and task.completed_at is None:
-                task.completed_at = datetime.now(UTC)
-            changed = True
-        if has_labels_payload:
-            authorized = ai_label_name in label_names
-            if task.agent_label_authorized != authorized:
-                task.agent_label_authorized = authorized
+        try:
+            payload: dict = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON") from exc
+
+        issue = payload.get("data") or {}
+        issue_id = str(issue.get("id") or "")
+        if not issue_id:
+            return {"processed": 0}
+
+        tasks = (
+            await session.execute(
+                select(Task).where(
+                    Task.linear_issue_id == issue_id, Task.org_id == org_id
+                )
+            )
+        ).scalars().all()
+        updated = 0
+        state_name = str(issue.get("state", {}).get("name", "")).lower()
+        mapping = {"done": "done", "completed": "done", "canceled": "cancelled", "cancelled": "cancelled"}
+        ai_label_name = str((integration.config or {}).get("ai_label", "ai-agent")).lower()
+        raw_labels = issue.get("labels")
+        has_labels_payload = isinstance(raw_labels, list)
+        label_names = (
+            {str(lbl.get("name", "")).lower() for lbl in raw_labels if isinstance(lbl, dict)}
+            if has_labels_payload
+            else set()
+        )
+        for task in tasks:
+            changed = False
+            if state_name in mapping:
+                task.status = mapping[state_name]
+                if mapping[state_name] == "done" and task.completed_at is None:
+                    task.completed_at = datetime.now(UTC)
                 changed = True
-        if changed:
-            updated += 1
-    await session.commit()
-    return {"processed": updated}
+            if has_labels_payload:
+                authorized = ai_label_name in label_names
+                if task.agent_label_authorized != authorized:
+                    task.agent_label_authorized = authorized
+                    changed = True
+            if changed:
+                updated += 1
+        await session.commit()
+        return {"processed": updated}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await session.rollback()
+        await set_rls_org(session, org_id)
+        try:
+            headers = {
+                k.lower(): str(v)
+                for k, v in dict(request.headers or {}).items()
+                if k.lower()
+                not in (
+                    "authorization",
+                    "cookie",
+                    "x-hub-signature-256",
+                    "x-slack-signature",
+                    "x-linear-signature",
+                )
+            }
+            await _capture_dlq(
+                session,
+                org_id,
+                "linear",
+                "issue_sync",
+                "/webhooks/linear",
+                None,
+                exc,
+                headers=headers,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("DLQ capture failed for linear webhook org %s", org_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Webhook processing failed; event captured in DLQ",
+        ) from exc
 
 
 @router.post("/slack/commands/{org_slug}")
@@ -261,6 +361,54 @@ async def slack_slash_command(
     ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Slack signature")
 
+    try:
+        return await _handle_slack_command(
+            session, org, request, body, secret, slack_user=None if False else None
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await session.rollback()
+        await set_rls_org(session, org.id)
+        try:
+            headers = {
+                k.lower(): str(v)
+                for k, v in dict(request.headers or {}).items()
+                if k.lower()
+                not in (
+                    "authorization",
+                    "cookie",
+                    "x-hub-signature-256",
+                    "x-slack-signature",
+                    "x-linear-signature",
+                )
+            }
+            await _capture_dlq(
+                session,
+                org.id,
+                "slack",
+                "command",
+                f"/webhooks/slack/commands/{org_slug}",
+                None,
+                exc,
+                headers=headers,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("DLQ capture failed for slack command org %s", org.id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Webhook processing failed; event captured in DLQ",
+        ) from exc
+
+
+async def _handle_slack_command(
+    session: AsyncSession,
+    org: Organization,
+    request: Request,
+    body: bytes,
+    secret: str | None,
+    slack_user: str | None = None,
+) -> dict[str, Any]:
     form = parse_qs(body.decode("utf-8"), keep_blank_values=True)
     text = (form.get("text") or [""])[0].strip()
     slack_user = (form.get("user_id") or ["slack"])[0]
@@ -369,8 +517,54 @@ async def slack_interactions(
     ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Slack signature")
 
-    form = parse_qs(body.decode("utf-8"), keep_blank_values=True)
-    raw_payload = (form.get("payload") or ["{}"])[0]
+    try:
+        return await _handle_slack_interaction(
+            session, org, request, body, raw_payload, secret
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await session.rollback()
+        await set_rls_org(session, org.id)
+        try:
+            headers = {
+                k.lower(): str(v)
+                for k, v in dict(request.headers or {}).items()
+                if k.lower()
+                not in (
+                    "authorization",
+                    "cookie",
+                    "x-hub-signature-256",
+                    "x-slack-signature",
+                    "x-linear-signature",
+                )
+            }
+            await _capture_dlq(
+                session,
+                org.id,
+                "slack",
+                "interaction",
+                f"/webhooks/slack/interactions/{org_slug}",
+                None,
+                exc,
+                headers=headers,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("DLQ capture failed for slack interaction org %s", org.id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Webhook processing failed; event captured in DLQ",
+        ) from exc
+
+
+async def _handle_slack_interaction(
+    session: AsyncSession,
+    org: Organization,
+    request: Request,
+    body: bytes,
+    raw_payload: str,
+    secret: str | None,
+) -> dict[str, Any]:
     try:
         payload = json.loads(raw_payload)
     except json.JSONDecodeError as exc:
@@ -443,6 +637,53 @@ async def github_webhook(
     if not _verify_github_signature(secret, body, request.headers.get("x-hub-signature-256")):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid GitHub signature")
 
+    try:
+        return await _handle_github(
+            session, org, request, body, secret
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        await session.rollback()
+        await set_rls_org(session, org.id)
+        try:
+            headers = {
+                k.lower(): str(v)
+                for k, v in dict(request.headers or {}).items()
+                if k.lower()
+                not in (
+                    "authorization",
+                    "cookie",
+                    "x-hub-signature-256",
+                    "x-slack-signature",
+                    "x-linear-signature",
+                )
+            }
+            await _capture_dlq(
+                session,
+                org.id,
+                "github",
+                "webhook",
+                f"/webhooks/github/{org_slug}",
+                None,
+                exc,
+                headers=headers,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("DLQ capture failed for github webhook org %s", org.id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Webhook processing failed; event captured in DLQ",
+        ) from exc
+
+
+async def _handle_github(
+    session: AsyncSession,
+    org: Organization,
+    request: Request,
+    body: bytes,
+    secret: str | None,
+) -> dict[str, Any]:
     try:
         payload: dict[str, Any] = json.loads(body.decode("utf-8"))
     except json.JSONDecodeError as exc:
@@ -556,5 +797,9 @@ async def github_webhook(
 __all__ = [
     "_verify_github_signature",
     "_verify_slack_signature",
+    "_handle_github",
+    "_handle_slack_command",
+    "_handle_slack_interaction",
+    "_capture_dlq",
     "router",
 ]

@@ -21,6 +21,12 @@ from app.db.models.task import (
     TaskStatus,
 )
 from app.db.models.user import User
+from app.db.models.webhook_dlq import (
+    WEBHOOK_DELIVERY_PROVIDERS,
+    WEBHOOK_DELIVERY_STATUSES,
+    WebhookDelivery,
+    WebhookDeliveryStatus,
+)
 from app.db.models.workflow import (
     RUN_STATUSES,
     TRIGGER_TYPES,
@@ -41,6 +47,8 @@ __all__ = [
     "TASK_PRIORITIES",
     "TASK_STATUSES",
     "TRIGGER_TYPES",
+    "WEBHOOK_DELIVERY_PROVIDERS",
+    "WEBHOOK_DELIVERY_STATUSES",
     "ActorType",
     "AgentRun",
     "AgentRunStatus",
@@ -66,6 +74,8 @@ __all__ = [
     "TaskStatus",
     "TriggerType",
     "User",
+    "WebhookDelivery",
+    "WebhookDeliveryStatus",
     "Workflow",
     "WorkflowRun",
     "WorkflowRunStep",
