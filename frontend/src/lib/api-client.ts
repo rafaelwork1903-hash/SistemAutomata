@@ -142,6 +142,11 @@ export const api = {
       `/api/v1/auth/me/select-org?org_id=${encodeURIComponent(orgId)}`,
       { method: "POST" },
     ),
+  updateMe: (body: { full_name: string }) =>
+    request<UserRead>("/api/v1/auth/me", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
 
   // ---------- organizations ----------
   createOrganization: (body: { name: string; slug?: string; plan?: string }) =>
@@ -251,6 +256,14 @@ export const api = {
   listNotifications: (params?: Record<string, string>) => {
     const qs = params ? `?${new URLSearchParams(params).toString()}` : "";
     return request<NotificationList>(`/api/v1/notifications${qs}`);
+  },
+  sendTestNotification: (channels: string[] = ["in_app", "push"]) => {
+    const qs = new URLSearchParams();
+    channels.forEach((ch) => qs.append("channels", ch));
+    return request<{ dispatched: { channel: string; ok: boolean; detail: string | null }[] }>(
+      `/api/v1/notifications/test?${qs.toString()}`,
+      { method: "POST" },
+    );
   },
   markNotificationsRead: (ids: string[] = []) =>
     request<{ marked: number }>("/api/v1/notifications/read", {

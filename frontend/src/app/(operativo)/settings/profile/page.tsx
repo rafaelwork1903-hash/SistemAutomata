@@ -5,7 +5,7 @@ import { api } from "@/lib/api-client";
 import { Card } from "@/components/ui/card";
 import type { UserRead } from "@/lib/types";
 import { usePushNotifications } from "@/hooks/usePushNotifications";
-import { Save, RefreshCw, BellRing } from "lucide-react";
+import { Save, RefreshCw, BellRing, Send } from "lucide-react";
 
 export default function SettingsProfilePage() {
   const push = usePushNotifications();
@@ -13,7 +13,12 @@ export default function SettingsProfilePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
+  const [savedMessage, setSavedMessage] = useState("");
   const [form, setForm] = useState({ full_name: "" });
+  const [testChannels, setTestChannels] = useState<string[]>(["in_app", "push"]);
+  const [testLoading, setTestLoading] = useState(false);
+  const [testResult, setTestResult] = useState<{ channel: string; ok: boolean; detail: string | null }[] | null>(null);
+  const [testError, setTestError] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -35,9 +40,39 @@ export default function SettingsProfilePage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    // El backend Hito 1A expone solo lectura de perfil en /auth/me;
-    // este flujo se conectará cuando exista PATCH /api/v1/auth/me.
-    setEditing(false);
+    setError("");
+    setSavedMessage("");
+    try {
+      const updated = await api.updateMe({ full_name: form.full_name.trim() });
+      setUser(updated);
+      setForm({ full_name: updated.full_name });
+      setEditing(false);
+      setSavedMessage("Perfil actualizado correctamente.");
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Error guardando perfil");
+    }
+  };
+
+  const handleSendTestNotification = async () => {
+    setTestError("");
+    setTestResult(null);
+    setTestLoading(true);
+    try {
+      const res = await api.sendTestNotification([...testChannels]);
+      setTestResult(res.dispatched);
+    } catch (e: unknown) {
+      setTestError(e instanceof Error ? e.message : "Error enviando notificación de prueba");
+    } finally {
+      setTestLoading(false);
+    }
+  };
+
+  const toggleChannel = (channel: string) => {
+    setTestResult(null);
+    setTestError("");
+    setTestChannels((prev) =>
+      prev.includes(channel) ? prev.filter((c) => c !== channel) : [...prev, channel],
+    );
   };
 
   return (
@@ -58,6 +93,11 @@ export default function SettingsProfilePage() {
       {(error || push.error) && (
         <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-200">
           {error || push.error}
+        </div>
+      )}
+      {savedMessage && (
+        <div className="rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-sm text-green-300">
+          {savedMessage}
         </div>
       )}
 
@@ -145,6 +185,71 @@ export default function SettingsProfilePage() {
                 Tu navegador actual no soporta Web Push.
               </p>
             )}
+
+            <div className="pt-4 border-t border-line/60 space-y-3">
+              <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Enviar notificación de prueba
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {["in_app", "push", "email", "slack"].map((ch) => (
+                  <button
+                    key={ch}
+                    type="button"
+                    onClick={() => toggleChannel(ch)}
+                    className={
+                      testChannels.includes(ch)
+                        ? "px-3 py-1.5 rounded-lg text-xs border transition-colors bg-accent text-white border-accent"
+                        : "px-3 py-1.5 rounded-lg text-xs border transition-colors border-line bg-surface text-zinc-300 hover:text-zinc-200 hover:border-zinc-700"
+                    }
+                  >
+                    {ch}
+                  </button>
+                ))}
+              </div>
+              {testError && (
+                <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-200">
+                  {testError}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleSendTestNotification}
+                disabled={testLoading || testChannels.length === 0}
+                className="flex items-center justify-center gap-2 w-full rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Send className="h-4 w-4" />
+                {testLoading ? "Enviando…" : "Enviar notificación de prueba"}
+              </button>
+              {testResult && (
+                <div className="mt-3 space-y-1">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    Resultado por canal
+                  </p>
+                  {testResult.map((r) => (
+                    <div
+                      key={r.channel}
+                      className="flex items-center justify-between p-2 rounded-lg border border-line/50 bg-zinc-900/30 text-xs"
+                    >
+                      <span className="text-zinc-300 capitalize">{r.channel}</span>
+                      <span
+                        className={
+                          r.ok
+                            ? "text-xs font-medium px-1.5 py-0.5 rounded-full bg-green-900/30 text-green-400"
+                            : "text-xs font-medium px-1.5 py-0.5 rounded-full bg-red-900/30 text-red-400"
+                        }
+                      >
+                        {r.ok ? "OK" : "Falló"}
+                      </span>
+                      {r.detail && (
+                        <span className="text-zinc-500 truncate max-w-xs ml-2">
+                          {r.detail}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </Card>
         </div>
       )}

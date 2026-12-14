@@ -30,7 +30,9 @@ from app.schemas import (
     RegisterRequest,
     TokenPair,
     UserRead,
+    UserUpdate,
 )
+from app.services.audit_service import record_audit
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -133,6 +135,25 @@ async def refresh(payload: RefreshRequest, session: AsyncSession = Depends(get_d
 async def me(context: TenantContext = Depends(get_tenant_context)) -> UserRead:
     user = await context.session.get(User, context.user_id)
     assert user is not None  # guaranteed by deps
+    return UserRead.model_validate(user)
+
+
+@router.patch("/me", response_model=UserRead)
+async def update_me(
+    payload: UserUpdate,
+    context: TenantContext = Depends(get_tenant_context),
+) -> UserRead:
+    user = await context.session.get(User, context.user_id)
+    assert user is not None  # guaranteed by deps
+    user.full_name = payload.full_name.strip()
+    await record_audit(
+        context.session,
+        org_id=context.org_id,
+        actor_user_id=context.user_id,
+        action="user.profile_updated",
+        resource_type="user",
+        resource_id=user.id,
+    )
     return UserRead.model_validate(user)
 
 

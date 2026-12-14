@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.db.models import Membership, User
 
@@ -20,6 +20,17 @@ class UserRead(BaseModel):
     @classmethod
     def from_user(cls, user: User) -> "UserRead":
         return cls.model_validate(user)
+
+
+class UserUpdate(BaseModel):
+    full_name: str = Field(min_length=1, max_length=200)
+
+    @field_validator("full_name")
+    @classmethod
+    def reject_blank_full_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("full_name must contain non-whitespace characters")
+        return value
 
 
 class RegisterRequest(BaseModel):
@@ -79,4 +90,5 @@ __all__ = [
     "RegisterRequest",
     "TokenPair",
     "UserRead",
+    "UserUpdate",
 ]
