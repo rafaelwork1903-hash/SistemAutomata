@@ -13,7 +13,7 @@ export default function WorkflowDetailPage() {
   const workflowId = typeof id === "string" ? id : id?.[0] ?? "";
   const [workflow, setWorkflow] = useState<Workflow | null>(null);
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [selectedRun, setSelectedRun] = useState<WorkflowRun | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [nodeEditId, setNodeEditId] = useState<string | null>(null);
@@ -43,7 +43,7 @@ export default function WorkflowDetailPage() {
     setError("");
     try {
       const run = await api.getWorkflowRun(runId);
-      setSelectedRunId(run.id);
+      setSelectedRun(run);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Error cargando ejecución");
     }
@@ -72,12 +72,24 @@ export default function WorkflowDetailPage() {
     }
   };
 
+  const handleStartEditNode = (node: Workflow["definition"]["nodes"][number]) => {
+    setError("");
+    setNodeEditId(node.id);
+    setNodeLabel(node.label || "");
+    setNodeConfig(JSON.stringify(node.config ?? {}, null, 2));
+  };
+
   const handleSaveNodeProps = async () => {
     if (!workflow || !nodeEditId) return;
     setError("");
     let config: Record<string, unknown> = {};
     try {
-      config = nodeConfig.trim() === "" ? {} : JSON.parse(nodeConfig);
+      const parsed: unknown = nodeConfig.trim() === "" ? {} : JSON.parse(nodeConfig);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        setError("El config debe ser un objeto JSON válido (ej. {\"key\": \"value\"})");
+        return;
+      }
+      config = parsed as Record<string, unknown>;
     } catch {
       setError("El config debe ser un JSON de objeto válido");
       return;
@@ -109,7 +121,6 @@ export default function WorkflowDetailPage() {
     return <div className="p-4 text-red-400 text-sm">{error || "Flujo no encontrado"}</div>;
   }
 
-  const selectedRun = runs.find((r) => r.id.toString() === selectedRunId);
   const selectedRunSteps: WorkflowRunStep[] = selectedRun?.steps ?? [];
 
   const statusColor: Record<string, string> = {
@@ -176,6 +187,42 @@ export default function WorkflowDetailPage() {
               </span>
             </div>
 
+            {workflow.definition.nodes?.length > 0 && (
+              <div className="mt-5 space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                  Nodos del flujo
+                </h3>
+                <div className="space-y-2">
+                  {workflow.definition.nodes.map((node) => (
+                    <div
+                      key={node.id}
+                      className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
+                        nodeEditId === node.id
+                          ? "border-accent bg-accent/10"
+                          : "border-line/50 bg-zinc-900/30"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-zinc-200 truncate">
+                          {node.label || node.id}
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          {node.type} • {node.id}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditNode(node)}
+                        className="shrink-0 text-xs text-blue-400 hover:underline ml-3"
+                      >
+                        Editar
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {nodeEditId && nodeForEdit && (
               <div className="mt-6 border border-line/50 bg-zinc-900/30 rounded-lg p-4 space-y-4">
                 <h3 className="text-xs font-semibold text-zinc-200 uppercase tracking-wider">
@@ -239,8 +286,8 @@ export default function WorkflowDetailPage() {
                   <button
                     key={r.id}
                     onClick={() => loadSelectedRun(r.id)}
-                    className={`flex items-center justify-between p-2 rounded-lg border text-left hover:bg-zinc-800/50 transition-colors ${
-                      selectedRunId === r.id.toString()
+                    className={`w-full flex items-center justify-between p-2 rounded-lg border text-left hover:bg-zinc-800/50 transition-colors ${
+                      selectedRun?.id === r.id
                         ? "border-accent bg-accent/10"
                         : "border-line/50 bg-zinc-900/30"
                     }`}
@@ -273,7 +320,7 @@ export default function WorkflowDetailPage() {
                   <List className="h-4 w-4" /> Pasos de la ejecución
                 </h2>
                 <button
-                  onClick={() => setSelectedRunId(null)}
+                  onClick={() => setSelectedRun(null)}
                   className="text-xs text-zinc-400 hover:text-zinc-200"
                 >
                   Cerrar

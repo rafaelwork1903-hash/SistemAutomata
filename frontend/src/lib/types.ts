@@ -166,7 +166,7 @@ export interface AgentRunStep {
   input: Record<string, unknown>;
   output: Record<string, unknown>;
   status: string;
-  error: string | null;
+  error?: string | null;
 }
 
 export interface AgentRun {

@@ -42,7 +42,10 @@ Antes de agregar o modificar llamadas en `frontend/src/lib/api-client.ts`, verif
   - Proteger rutas privadas: si `!loading && !user`, redirigir con `router.replace("/login")`.
   - Si `Sidebar` es `fixed w-64`, el contenedor principal **debe** tener `md:pl-64` y soporte de drawer móvil (`open`/`onClose`) para no solapar el contenido.
   - Incluir en la navegación del sidebar **todas** las secciones implementadas (incluido `/settings/integrations`, `/settings/org`, `/settings/profile`).
-  - No dejar botones sin `onClick` ni placeholders muertos (`setRefreshKeyDummy`).
+  - No dejar botones sin `onClick`, `<select>` con `onChange={() => {}}`, ni editores/modales sin disparador que abra su estado (`INC-009`).
+  - **Navegación interna:** usar siempre `router.push(...)` o `<Link>` — **nunca `window.location.href`**, porque los JWT viven solo en memoria y una recarga completa cierra la sesión (`INC-009`).
+  - **Campos JSONB dinámicos:** contrastar siempre claves como `token_usage` (`input_tokens`/`output_tokens`) contra `backend/app/` y validar `typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)` en editores JSON (`INC-009`).
+  - **Canales independientes de Web Push:** nunca anidar controles de `in_app`/`email`/`slack` dentro de `push.supported` (`INC-009`).
 
 ## 3. React Flow (`@xyflow/react`)
 

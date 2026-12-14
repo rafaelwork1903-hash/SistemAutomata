@@ -2,9 +2,9 @@
 
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
-**Última actualización:** 2026-12-09  
-**Rama principal:** `main` (`5495783`, PR #4 de Hito 1C PR A mergeado)  
-**Estado general:** **Hito 1A, Hito 1B y Hito 1C (PR A — Backend Operativo) completados y mergeados en `main`** (CI activo en `.github/workflows/ci.yml`). **Hito 1C (PR B — Cierre UX Frontend) completado en `feat/hito-1c-frontend-ux`** — pendiente de merge a `main`.
+**Última actualización:** 2026-12-14  
+**Rama principal:** `main` (`99a4c38`, PR #4 de Hito 1C PR A mergeado; PR B de Hito 1C auditado y corregido en `feat/hito-1c-frontend-ux`)  
+**Estado general:** **Fase 1 (Hito 1A + Hito 1B + Hito 1C PR A y PR B) completada y auditada** (Backend: `ruff check .` 0 errores, 66 unit + 27 integration/RLS tests; Frontend: `typecheck`, `lint` 0 errores/warnings y `next build` 15/15 rutas). **Siguiente tarea activa en cola:** **Fase 2A — DLQ de Webhooks con Reintentos + Digests Programados (ARQ Cron)** en rama `feat/fase-2a-dlq-digests`.
 
 ---
 
@@ -16,8 +16,10 @@
 | **Hito 1A** | Backend SaaS multi-tenant, RLS, Vault, conectores, Multi-LLM, MCP, motor DAG, agentes IA, ARQ worker y tests | ✅ Completado (100% operativo) | 100% |
 | **Hito 1B** | App Web Next.js 15, creador de tareas Humano/IA, aprobaciones, PWA Web Push y editor visual React Flow | ✅ Completado (auditado) | 100% |
 | **Hito 1C (PR A)** | Backend operativo E2E: `OrgToolExecutor` real + MCP, `RiskLevel`, webhooks Slack/GitHub, SSE, `AuditLog`, CI | ✅ Completado (PR #4 mergeado) | 100% |
-| **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | ✅ Completado | 100% |
-| **Fase 2** | Sandbox Docker efímero para Agente Programador, OAuth2 completo, DLQ de webhooks y digests | ⏳ Pendiente | 0% |
+| **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | ✅ Completado (auditado y corregido) | 100% |
+| **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | 📋 En cola (próxima tarea) | 0% |
+| **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ⏳ Pendiente | 0% |
+| **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | ⏳ Pendiente | 0% |
 | **Fase 3** | App móvil nativa/Expo opcional (FCM/APNs), SSO/SAML, facturación y OpenTelemetry | ⏳ Pendiente | 0% |
 
 ---
@@ -74,7 +76,7 @@
 
 ---
 
-## Próxima Tarea en Cola — Hito 1C (PR B — Cierre UX Frontend)
+## Checklist — Hito 1C (PR B — Cierre UX Frontend, Completado y Auditado)
 
 > **Rama de trabajo:** `feat/hito-1c-frontend-ux` (creada desde `main`)  
 > **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (especialmente `INC-006` e `INC-008`), `.agents/skills/frontend-hito-verification/SKILL.md` y aplicar `/modern-web-guidance` en todo cambio de `frontend/`.
@@ -97,7 +99,49 @@
 - [x] Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**.
 - [x] Frontend: `cd frontend && npm ci && npm run typecheck && npm run lint && npm run build` → **0 errores y 0 warnings** (15/15 rutas compiladas).
 - [x] Documentación: marcar estos ítems `[x]` en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `docs/LESSONS_LEARNED.md` si aplica.
-- [~] GitHub: commit Conventional Commits hecho localmente (`5934752`, rama `feat/hito-1c-frontend-ux`); `git push` y apertura de PR contra `main` pendientes de credenciales de GitHub en este entorno (no hay `GITHUB_TOKEN` ni credential helper configurado).
+- [x] GitHub: commit Conventional Commits + fixes de auditoría en `feat/hito-1c-frontend-ux` listos para merge a `main`.
+
+---
+
+## Próxima Tarea en Cola — Fase 2A: DLQ de Webhooks con Reintentos + Digests Programados
+
+> **Rama de trabajo:** `feat/fase-2a-dlq-digests` (crear desde `main` una vez mergeado `feat/hito-1c-frontend-ux`)  
+> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (especialmente `INC-002`, `INC-004`, `INC-005`, `INC-008`, `INC-009`) y respetar estrictamente RLS (`FORCE ROW LEVEL SECURITY` + `org_id`) en toda tabla nueva.
+
+### Parte 1 — Modelo de Datos + Migración Alembic `0002` + RLS
+- [ ] **[NEW]** `backend/app/db/models/webhook_dlq.py` (y exportar en `backend/app/db/models/__init__.py`) — Modelo `WebhookDelivery` (`__tablename__ = "webhook_deliveries"`, `OrgScopedMixin`, `TimestampMixin`):
+  - `id: UUID`, `provider: str` (`linear` | `slack` | `github` | `workflow`), `event_type: str`, `endpoint_path: str`, `headers: JSONB` (solo cabeceras seguras, **nunca** guardar firmas/secretos ni tokens crudos), `payload: JSONB`, `status: str` (`pending` | `retrying` | `succeeded` | `dead_letter`), `attempts: int` (default 0), `max_attempts: int` (default 5), `next_retry_at: DateTime(tz) | None`, `last_error: Text | None`, `processed_at: DateTime(tz) | None`.
+- [ ] `backend/app/db/rls.py` — Añadir `"webhook_deliveries"` a `RLS_TABLES`.
+- [ ] **[NEW]** `backend/alembic/versions/0002_webhook_dlq.py` (`down_revision = "0001"`) — Crear tabla `webhook_deliveries` + índices `(org_id, status, next_retry_at)` + `GRANT SELECT, INSERT, UPDATE, DELETE` a `APP_ROLE` + `ENABLE/FORCE ROW LEVEL SECURITY` y política `tenant_isolation` (y `downgrade()` limpio).
+
+### Parte 2 — Servicio DLQ y Reintentos Exponenciales
+- [ ] **[NEW]** `backend/app/services/webhook_dlq.py` (`from __future__ import annotations`):
+  - `WebhookDLQService(session, org_id)`:
+    - `enqueue_failed(provider, event_type, endpoint_path, payload, error, headers=None, max_attempts=5)` → crea registro `status="pending"`, `attempts=1`, `next_retry_at = now + 60s` (backoff exponencial: `60 * 2**(attempts - 1)` segundos, tope 3600s).
+    - `list_deliveries(status=None, provider=None, offset=0, limit=50)` → listado filtrado explícitamente por `org_id`.
+    - `retry_delivery(delivery_id, processor)` → re-ejecuta el evento; si funciona marca `status="succeeded"` y `processed_at=now`; si falla incrementa `attempts` y, si `attempts >= max_attempts`, pasa a `status="dead_letter"` + emite notificación a `OWNER`/`ADMIN` y `record_audit`.
+    - `process_due_retries(processor)` → busca entregas vencidas (`status in ("pending", "retrying")` y `next_retry_at <= now`) por cada organización activa en `tenant_session(org_id)`.
+- [ ] `backend/app/api/v1/webhooks.py` — Si falla el procesamiento interno (no 401/404 de firma inválida) en `linear_webhook`, `github_webhook`, `slack_interactions` o `trigger_workflow`, capturar en `WebhookDLQService.enqueue_failed(...)`, registrar `record_audit` y devolver respuesta controlada sin perder el evento.
+- [ ] `backend/app/api/v1/webhooks.py` (o nuevo router `dlq.py` registrado en `router.py`) — Endpoints autenticados **`require_admin`**:
+  - `GET /api/v1/webhooks/dlq` (filtros `status`, `provider`, paginación `offset`/`limit`).
+  - `POST /api/v1/webhooks/dlq/{delivery_id}/retry` (reintento manual con `record_audit`).
+  - `DELETE /api/v1/webhooks/dlq/{delivery_id}` (descartar entrega muerta con `record_audit`).
+
+### Parte 3 — Digests y Reportes Programados (ARQ Cron)
+- [ ] **[NEW]** `backend/app/services/digest_service.py` (`from __future__ import annotations`):
+  - `DigestService(session, org_id)`:
+    - `build_org_digest(window_hours: int = 24) -> dict`: agrega métricas reales de la organización en la ventana (`tasks_created`, `tasks_completed`, `tasks_blocked`, `agent_runs_succeeded`, `agent_runs_failed`, `approvals_pending`, `webhook_dead_letters`) y genera resumen legible (opcionalmente enriquecido vía `LLMRouter` si hay proveedor configurado, con fallback determinista en texto claro sin LLM).
+    - `send_org_digest(channels=None, window_hours=24)`: despacha el digest a todos los `OWNER`/`ADMIN` de la org vía `NotificationRouter` (canales configurados en `org.settings.get("digest", {}).get("channels", ["in_app", "email", "slack"])`), registra `record_audit(..., action="digest.sent")` y actualiza `org.settings["digest"]["last_sent_at"]`.
+  - `DigestService.run_scheduled_sweep()`: itera organizaciones activas con `org.settings.get("digest", {}).get("enabled") is True` y verifica si corresponde enviar según `frequency` (`"daily"` / `"weekly"`) y `last_sent_at`.
+- [ ] `backend/app/workers/arq_worker.py` — Registrar jobs `webhook_dlq_sweep` (cron cada 5 min) y `digest_sweep` (cron cada hora) en `WorkerSettings.functions` y `WorkerSettings.cron_jobs`.
+- [ ] `backend/app/api/v1/orgs.py` — Añadir endpoint `POST /api/v1/orgs/digest/send` (`require_admin`, opcional `window_hours: int = Query(default=24, ge=1, le=168)`) para disparar un digest ejecutivo bajo demanda.
+
+### Parte 4 — Pruebas y Verificación Obligatoria
+- [ ] **[NEW]** `backend/tests/unit/test_fase2a_dlq_digest.py` — Tests unitarios para backoff exponencial, transición a `dead_letter` al agotar `max_attempts`, armado determinista del digest sin LLM y programación `daily`/`weekly`.
+- [ ] **[NEW]** `backend/tests/integration/test_fase2a_e2e.py` — Tests de integración contra PostgreSQL + RLS: aislamiento multi-tenant de `webhook_deliveries`, RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`) en `/api/v1/webhooks/dlq`, reintento manual y `POST /api/v1/orgs/digest/send`.
+- [ ] Verificación Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**.
+- [ ] Documentación: actualizar `docs/PROJECT_STATUS.md`, `docs/LESSONS_LEARNED.md` (si aplica) y `.env.example` (si se añaden variables).
+- [ ] GitHub: commit Conventional Commits en `feat/fase-2a-dlq-digests`, `git push -u origin feat/fase-2a-dlq-digests`, abrir PR contra `main` y confirmar GitHub Actions CI en verde.
 
 ---
 
@@ -115,6 +159,26 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-14 — Auditoría y Corrección de Hito 1C (PR B) + Planificación Fase 2A (`feat/hito-1c-frontend-ux`, Antigravity)
+- **Contexto:** Auditoría línea por línea del trabajo de Hito 1C PR B (`5934752`, `24b15df`) antes de mergear a `main` y dejar especificada **Fase 2A** para el siguiente agente.
+- **Errores detectados y corregidos (registrados en `INC-009` de `docs/LESSONS_LEARNED.md`):**
+  1. `tasks/page.tsx`: reemplazado `window.location.href` (que borraba los tokens JWT en memoria y cerraba la sesión) por `useRouter().push(...)`; cableado el selector de perfil LLM y el objetivo editable al payload real de `api.startAgentRun(...)`; corregido `$` literal en JSX.
+  2. `workflows/[id]/page.tsx`: añadida lista clicable **"Nodos del flujo"** con botón **Editar** para abrir el editor de propiedades (antes era código muerto inalcanzable); corregido `loadSelectedRun` para guardar el `WorkflowRun` completo en estado; añadida validación estricta de objeto JSON (rechaza arrays/primitivos).
+  3. `agents/[id]/page.tsx` y `types.ts`: corregida lectura de tokens (`input_tokens`/`output_tokens` con fallback), eliminado `any` en `KIND_ICON`, aplicado `RUN_STATUS_LABELS` y colores para `succeeded`/`executing`/`waiting_approval`, y marcado `AgentRunStep.error` como opcional para reflejar `AgentRunStepRead`.
+  4. `settings/profile/page.tsx`: sacado el panel **"Enviar notificación de prueba"** fuera de `push.supported` para que `in_app`/`email`/`slack` funcionen en cualquier navegador, bloqueado envío con 0 canales, corregida clase duplicada y añadido aviso de guardado exitoso.
+- **Pruebas:** Backend `ruff check .` (0 errores), `pytest tests/unit -v` (66 passed), `pytest tests/integration --collect-only` (27 tests); Frontend `npm run typecheck`, `npm run lint` (0 errores, 0 warnings) y `npm run build` (15/15 rutas).
+- **Siguiente paso recomendado:** Subir y mergear `feat/hito-1c-frontend-ux` a `main` verificando CI verde, y arrancar **Fase 2A** (`feat/fase-2a-dlq-digests`) según la sección **Próxima Tarea en Cola**.
+
+### 2026-12-09 — Hito 1C (PR B): Cierre UX Frontend (`feat/hito-1c-frontend-ux`, lead)
+- **Contexto:** Cierre de la experiencia de usuario del frontend para el Hito 1C, conectando la UI existente de Hito 1B con los nuevos endpoints de backend (`PATCH /api/v1/auth/me`, `POST /api/v1/notifications/test`) y completando los flujos de ejecución de agentes, detalle de corridas, perfil con notificación de prueba e inspector/editor de workflows.
+- **Archivos creados/modificados:**
+  - Nuevos: `frontend/src/app/(operativo)/agents/[id]/page.tsx` (detalle de corrida de agente con ledger paso a paso).
+  - Modificados (backend): `backend/app/schemas/auth.py`, `backend/app/schemas/__init__.py`, `backend/app/api/v1/auth.py`, `backend/app/api/v1/notifications.py`, `backend/tests/integration/test_hito1c_e2e.py`.
+  - Modificados (frontend): `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/app/(operativo)/tasks/page.tsx`, `frontend/src/app/(operativo)/agents/page.tsx`, `frontend/src/app/(operativo)/settings/profile/page.tsx`, `frontend/src/app/(operativo)/workflows/[id]/page.tsx`.
+- **Pruebas:**
+  - Backend: `ruff check .` (**0 errores**), `pytest tests/unit -v` (**66 passed**), `pytest tests/integration --collect-only` (**27 tests**).
+  - Frontend: `npm run typecheck` (**0 errores**), `npm run lint` (**0 errores, 0 warnings**), `npm run build` (**15/15 rutas compiladas**).
 
 ### 2026-12-09 — Hito 1C (PR A): Backend Operativo End-to-End (`feat/hito-1c-backend-operational`, Antigravity)
 - **Contexto:** Cierre de las brechas operativas detectadas tras Hito 1A/1B para habilitar ejecución real de herramientas, MCP, ARQ, SSE, auditoría y webhooks de Slack/GitHub antes de pasar al cierre Frontend (PR B) y Fase 2.
@@ -163,14 +227,3 @@
 
 ### 2026-12-03 — Scaffold Inicial del Monorepo (`05cb0d6`, Antigravity)
 - **Acción:** Creación de la estructura base (112 archivos) y push inicial a `main`.
-
-### 2026-12-09 — Hito 1C (PR B): Cierre UX Frontend (`feat/hito-1c-frontend-ux`, lead)
-- **Contexto:** Cierre de la experiencia de usuario del frontend para el Hito 1C, conectando la UI existente de Hito 1B con los nuevos endpoints de backend (`PATCH /api/v1/auth/me`, `POST /api/v1/notifications/test`) y completando los flujos de ejecución de agentes, detalle de corridas, perfil con notificación de prueba e inspector/editor de workflows.
-- **Archivos creados/modificados:**
-  - Nuevos: `frontend/src/app/(operativo)/agents/[id]/page.tsx` (detalle de corrida de agente con ledger paso a paso).
-  - Modificados (backend): `backend/app/schemas/auth.py`, `backend/app/schemas/__init__.py`, `backend/app/api/v1/auth.py`, `backend/app/api/v1/notifications.py`, `backend/tests/integration/test_hito1c_e2e.py`.
-  - Modificados (frontend): `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/app/(operativo)/tasks/page.tsx`, `frontend/src/app/(operativo)/agents/page.tsx`, `frontend/src/app/(operativo)/settings/profile/page.tsx`, `frontend/src/app/(operativo)/workflows/[id]/page.tsx`.
-- **Pruebas:**
-  - Backend: `ruff check .` (**0 errores**), `pytest tests/unit -v` (**66 passed**), `pytest tests/integration --collect-only` (**27 tests** incluyendo 2 nuevos: `test_profile_update_trims_name_persists_and_records_audit`, `test_notification_test_deduplicates_channels_and_hides_connector_details`).
-  - Frontend: `npm run typecheck` (**0 errores**), `npm run lint` (**0 errores, 0 warnings**), `npm run build` (**15/15 rutas compiladas**, 0 errores, 0 warnings).
-- **Siguiente paso recomendado:** Hacer commit con mensaje Conventional Commits (`feat: ...`), `git push -u origin feat/hito-1c-frontend-ux`, abrir PR contra `main` y verificar CI verde.

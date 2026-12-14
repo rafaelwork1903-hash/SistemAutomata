@@ -92,3 +92,20 @@
 - **Causa raíz:** El repositorio usa `extensions.objectformat=sha256`, y `actions/checkout@v4` inicializa el repo local en SHA-1. El soporte nativo para SHA-256 se añadió en `actions/checkout@v6` (`v6.0.3+`).
 - **Regla preventiva obligatoria:**
   1. Usar siempre `actions/checkout@v6` (o superior) en cualquier workflow bajo `.github/workflows/`.
+
+---
+
+## INC-009 — Bugs funcionales silenciosos en Frontend de Hito 1C PR B (2026-12-14)
+
+- **Síntoma:** Aunque `npm run typecheck`, `npm run lint` y `npm run build` pasaron con 0 errores/warnings, la auditoría manual de código detectó 6 bugs funcionales reales:
+  1. `tasks/page.tsx` navegaba con `window.location.href = '/agents/' + run.id`. Como los tokens JWT viven **solo en memoria** (`api-client.ts`), recargar la página destruye la sesión y expulsa al usuario a `/login`.
+  2. `tasks/page.tsx` dejaba el `<select>` de perfil con `onChange={() => {}}`, el `<textarea>` de objetivo en `readOnly`, enviaba `provider: undefined, model: undefined`, y renderizaba un `$` literal en JSX (`&#39;${execTask.title}&#39;`).
+  3. `workflows/[id]/page.tsx` implementaba el formulario de edición de nodo (`nodeEditId`) pero **ningún botón llamaba jamás a `setNodeEditId(node.id)`** (código muerto inalcanzable); además `loadSelectedRun` descartaba el objeto `run` devuelto por `api.getWorkflowRun(runId)` y `JSON.parse` aceptaba arrays/primitivos como `config`.
+  4. `agents/[id]/page.tsx` leía `tokenUsage.prompt_tokens` / `completion_tokens` en lugar de `input_tokens` / `output_tokens` (que es lo que escribe `agent_runtime.py`), usaba `React.ComponentType<any>` y no mapeaba el estado `succeeded`.
+  5. `settings/profile/page.tsx` anidaba todo el panel de **"Enviar notificación de prueba"** (`in_app`, `email`, `slack`, `push`) dentro de `{push.supported ? ... : ...}`, bloqueando probar `in_app`/`email`/`slack` si el navegador no soporta Web Push, y permitía enviar con 0 canales seleccionados.
+- **Regla preventiva obligatoria:**
+  1. **Nunca usar `window.location.href` para navegación interna en Next.js:** usar siempre `useRouter().push(...)` o `<Link href="...">` para no perder los tokens JWT en memoria.
+  2. **Verificar que cada estado/modal/editor tiene su disparador cableado:** confirmar explícitamente dónde se invoca cada `setX(...)` con valores no nulos y que cada `<select>`/`<input>`/`<textarea>` actualiza estado y se envía al payload real del API.
+  3. **Contrastar claves JSON dinámicas (`JSONB`) contra el backend:** antes de leer claves como `token_usage`, `output` o `metadata` en frontend, revisar exactamente qué llaves escribe el backend Python.
+  4. **No anidar capacidades independientes detrás de `push.supported`:** el envío de pruebas `in_app`/`email`/`slack` debe renderizarse siempre, independientemente del soporte Web Push del navegador.
+  5. **Validar objetos JSON estrictamente:** tras `JSON.parse`, comprobar `typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)`.

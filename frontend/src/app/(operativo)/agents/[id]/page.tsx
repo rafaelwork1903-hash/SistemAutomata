@@ -5,7 +5,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { api } from "@/lib/api-client";
 import { Card } from "@/components/ui/card";
-import type { AgentRun, AgentRunStep } from "@/lib/types";
+import { RUN_STATUS_LABELS, type AgentRun, type AgentRunStep } from "@/lib/types";
 import { useAuth } from "@/contexts/AuthContext";
 import { useRealtimeEvents } from "@/hooks/useRealtimeEvents";
 import { Bot, X, RefreshCw, Clock, Terminal, CheckCircle, Play } from "lucide-react";
@@ -20,7 +20,7 @@ const STATUS_COLOR: Record<string, string> = {
   cancelled: "bg-zinc-700 text-zinc-500",
 };
 
-const KIND_ICON: Record<string, { icon: React.ComponentType<any>; color: string }> = {
+const KIND_ICON: Record<string, { icon: React.ComponentType<{ className?: string }>; color: string }> = {
   thought: { icon: Terminal, color: "text-blue-400" },
   action: { icon: Play, color: "text-amber-400" },
   observation: { icon: Clock, color: "text-zinc-400" },
@@ -141,10 +141,21 @@ export default function AgentRunDetailPage() {
           <Terminal className="h-4 w-4" /> Metadatos de la corrida
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <MetaRow label="Estado" value={run.status} color={STATUS_COLOR[run.status] ?? "bg-zinc-800"} />
+          <MetaRow
+            label="Estado"
+            value={RUN_STATUS_LABELS[run.status] || run.status}
+            color={STATUS_COLOR[run.status] ?? "bg-zinc-800"}
+          />
           <MetaRow label="Proveedor" value={run.provider} />
           <MetaRow label="Modelo" value={run.model} />
-          <MetaRow label="Tokens" value={tokenUsage ? `${tokenUsage.prompt_tokens ?? 0} + ${tokenUsage.completion_tokens ?? 0}` : "—"} />
+          <MetaRow
+            label="Tokens"
+            value={
+              tokenUsage
+                ? `${tokenUsage.input_tokens ?? tokenUsage.prompt_tokens ?? 0} in + ${tokenUsage.output_tokens ?? tokenUsage.completion_tokens ?? 0} out`
+                : "—"
+            }
+          />
           {run.linear_issue_id && (
             <MetaRow label="Linear" value={run.linear_issue_id} color="bg-blue-900/30 text-blue-400" />
           )}
@@ -228,8 +239,13 @@ function MetaRow({
 function StepCard({ step }: { step: AgentRunStep }) {
   const info = KIND_ICON[step.kind] || { icon: Clock, color: "text-zinc-400" };
   const statusColor: Record<string, string> = {
+    queued: "bg-zinc-800 text-zinc-300",
     pending: "bg-zinc-800 text-zinc-300",
+    planning: "bg-blue-900/30 text-blue-400",
+    executing: "bg-amber-900/30 text-amber-400",
     running: "bg-amber-900/30 text-amber-400",
+    waiting_approval: "bg-purple-900/30 text-purple-400",
+    succeeded: "bg-green-900/30 text-green-400",
     completed: "bg-green-900/30 text-green-400",
     failed: "bg-red-900/30 text-red-400",
     cancelled: "bg-zinc-700 text-zinc-500",
@@ -240,7 +256,7 @@ function StepCard({ step }: { step: AgentRunStep }) {
       <div className="flex items-start justify-between gap-3 mb-2">
         <div className="flex items-center gap-2">
           <div className={`shrink-0 ${info.color}`}>
-            <info.icon />
+            <info.icon className="h-4 w-4" />
           </div>
           <div>
             <span className="text-xs font-medium text-zinc-200">{step.name}</span>

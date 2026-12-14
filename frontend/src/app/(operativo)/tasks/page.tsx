@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { api } from "@/lib/api-client";
 import { Card } from "@/components/ui/card";
 import {
@@ -25,12 +26,15 @@ const STATUS_BADGE: Record<string, string> = {
 };
 
 export default function TasksPage() {
+  const router = useRouter();
   const { currentOrganization } = useAuth();
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [openForm, setOpenForm] = useState(false);
   const [authTask, setAuthTask] = useState<Task | null>(null);
   const [execTask, setExecTask] = useState<Task | null>(null);
+  const [execGoal, setExecGoal] = useState("");
+  const [selectedProfileName, setSelectedProfileName] = useState("");
   const [execLoading, setExecLoading] = useState(false);
   const [profiles, setProfiles] = useState<LLMProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(false);
@@ -117,23 +121,27 @@ export default function TasksPage() {
     }
   };
 
+  const openExecModal = (task: Task) => {
+    setExecError("");
+    setExecTask(task);
+    setExecGoal(task.description || task.title);
+    setSelectedProfileName(profiles[0]?.name ?? "");
+  };
+
   const handleExecute = async () => {
     if (!execTask) return;
     setExecError("");
     setExecLoading(true);
     try {
+      const selectedProfile = profiles.find((p) => p.name === selectedProfileName);
       const run = await api.startAgentRun({
         task_id: execTask.id,
-        provider: undefined,
-        model: undefined,
-        goal: execTask.description || execTask.title,
+        provider: selectedProfile?.provider,
+        model: selectedProfile?.model,
+        goal: execGoal.trim() || execTask.title,
       });
       setExecTask(null);
-      await load();
-      // Navegar al detalle de la corrida de agente
-      if (typeof window !== "undefined") {
-        window.location.href = `/agents/${run.id}`;
-      }
+      router.push(`/agents/${run.id}`);
     } catch (e: unknown) {
       setExecError(e instanceof Error ? e.message : "Error ejecutando agente");
     } finally {
@@ -262,7 +270,7 @@ export default function TasksPage() {
                           </button>
                           {t.agent_label_authorized && (
                             <button
-                              onClick={() => setExecTask(t)}
+                              onClick={() => openExecModal(t)}
                               className="text-xs text-green-400 hover:underline"
                               title="Ejecutar agente IA"
                             >
@@ -409,7 +417,7 @@ export default function TasksPage() {
               Ejecutar agente IA
             </h2>
             <p className="text-sm text-zinc-400">
-              Ejecutar &#39;${execTask.title}&#39; con un agente IA. Selecciona el perfil de modelo y el objetivo.
+              Ejecutar “{execTask.title}” con un agente IA. Selecciona el perfil de modelo y el objetivo.
             </p>
 
             {execError && (
@@ -422,13 +430,12 @@ export default function TasksPage() {
               <div className="space-y-2">
                 <label className="label">Perfil de modelo</label>
                 <select
+                  value={selectedProfileName}
                   disabled={profilesLoading || execLoading}
-                  onChange={() => {
-                    // Selección de perfil mantenida por el nativo del <select>;
-                    // el provider/model se resuelven en el backend por defecto del org.
-                  }}
+                  onChange={(e) => setSelectedProfileName(e.target.value)}
                   className="input"
                 >
+                  <option value="">Por defecto de la organización</option>
                   {profiles.map((p) => (
                     <option key={p.name} value={p.name}>
                       {p.name} — {p.provider} ({p.model})
@@ -439,9 +446,10 @@ export default function TasksPage() {
               <div className="space-y-2">
                 <label className="label">Objetivo</label>
                 <textarea
-                  value={execTask.description || execTask.title}
-                  readOnly
-                  className="input h-24 text-zinc-400 bg-zinc-900/50"
+                  value={execGoal}
+                  onChange={(e) => setExecGoal(e.target.value)}
+                  disabled={execLoading}
+                  className="input h-24 text-zinc-200 bg-zinc-900/50"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
