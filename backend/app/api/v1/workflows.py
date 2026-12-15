@@ -21,6 +21,7 @@ from app.schemas import (
     WorkflowUpdate,
 )
 from app.services.audit_service import record_audit
+from app.services.quota_service import QuotaExceededError, QuotaService
 from app.workers.arq_worker import enqueue_job
 from app.workflows.dag_engine import DAGEngine, DAGValidationError
 from app.workflows.node_executors import NodeExecutorRegistry, build_workflow_services
@@ -52,6 +53,14 @@ async def create_from_template(
     template = get_template(key)
     if template is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
+    try:
+        await QuotaService(context.session, context.org_id).check_quota(
+            context.org_id, "workflows"
+        )
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+        ) from exc
     workflow = Workflow(
         org_id=context.org_id,
         name=template["name"],
@@ -78,6 +87,14 @@ async def create_workflow(
     payload: WorkflowCreate,
     context: TenantContext = Depends(get_tenant_context),
 ) -> WorkflowRead:
+    try:
+        await QuotaService(context.session, context.org_id).check_quota(
+            context.org_id, "workflows"
+        )
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+        ) from exc
     workflow = Workflow(
         org_id=context.org_id,
         name=payload.name,

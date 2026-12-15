@@ -95,6 +95,12 @@ class Settings(BaseSettings):
     sandbox_network: str = "none"
     sandbox_max_output_bytes: int = 65536
 
+    # --- Observability (Fase 3A: OpenTelemetry & Metrics) ---
+    otel_enabled: bool = False
+    otel_service_name: str = "sistemautomata-api"
+    otel_exporter_otlp_endpoint: str = ""
+    metrics_enabled: bool = True
+
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"

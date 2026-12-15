@@ -8,6 +8,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import api_router
 from app.core.config import settings
+from app.core.observability import (
+    register_observability_routes_and_middleware,
+    setup_observability,
+)
 from app.db.session import dispose_engine
 
 logging.basicConfig(
@@ -19,6 +23,7 @@ logging.basicConfig(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logging.getLogger(__name__).info("Starting %s (%s)", settings.app_name, settings.app_env)
+    setup_observability(app)
     yield
     await dispose_engine()
     logging.getLogger(__name__).info("Shutdown complete")
@@ -38,6 +43,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+register_observability_routes_and_middleware(app)
 
 app.include_router(api_router)
 

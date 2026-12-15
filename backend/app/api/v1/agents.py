@@ -19,10 +19,12 @@ from app.ai.tool_registry import list_tools
 from app.api.deps import TenantContext, get_tenant_context
 from app.api.v1.events import publish_event
 from app.core.config import settings
+from app.core.observability import metrics_registry
 from app.db.models import AgentRun, AgentRunStatus, AgentRunStep, Notification
 from app.schemas import AgentRunCreate, AgentRunList, AgentRunRead
 from app.services.audit_service import record_audit
 from app.services.notification_router import NotificationRouter
+from app.services.quota_service import QuotaExceededError, QuotaService, extract_run_tokens
 from app.services.task_orchestrator import TaskNotFound, TaskOrchestrator
 from app.workers.arq_worker import enqueue_job
 
@@ -89,6 +91,15 @@ async def start_agent_run(
     context: TenantContext = Depends(get_tenant_context),
 ) -> AgentRunRead:
     """Queue an AI agent run for a task (validates the Linear authorization gate)."""
+    quota_service = QuotaService(context.session, context.org_id)
+    try:
+        await quota_service.check_quota(context.org_id, "agent_runs")
+        await quota_service.check_quota(context.org_id, "llm_tokens")
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+        ) from exc
+
     try:
         run = await TaskOrchestrator(context.session, context.org_id).start_agent_run(
             payload.task_id,
@@ -125,6 +136,7 @@ async def start_agent_run(
             user_id=str(context.user_id),
         )
         if job_id is not None:
+            metrics_registry.record_agent_run(run.status)
             steps = await _load_steps(context, [run.id])
             return AgentRunRead.from_run(run, steps=steps.get(run.id, []))
 
@@ -139,6 +151,8 @@ async def start_agent_run(
         run.status = AgentRunStatus.FAILED.value
         run.error = str(exc)[:500]
         run.finished_at = datetime.now(UTC)
+    metrics_registry.record_agent_run(run.status)
+    metrics_registry.record_llm_tokens(extract_run_tokens(run.token_usage))
     steps = await _load_steps(context, [run.id])
     return AgentRunRead.from_run(run, steps=steps.get(run.id, []))
 

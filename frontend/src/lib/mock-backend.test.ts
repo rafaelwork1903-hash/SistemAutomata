@@ -160,3 +160,44 @@ test("sandbox endpoints allow admin execution, block SSRF URLs, and support dele
   const getMissing = call(store, "GET", `sandbox/runs/${created.id}`, { token });
   assert.equal(getMissing.status, 404);
 });
+
+test("observability summary and quota updates enforce 429 limits", () => {
+  const store = createMockBackendStore();
+  const loginRes = call(store, "POST", "auth/login", {
+    body: { email: "admin@sistemautomata.com", password: "password123" },
+  });
+  const token = (loginRes.body as TokenPair).access_token;
+
+  const summaryRes = call(store, "GET", "observability/summary", { token });
+  assert.equal(summaryRes.status, 200);
+  const summary = summaryRes.body as {
+    quotas: { quotas: { max_active_workflows: number }; usage: { workflows: number } };
+  };
+  assert.equal(summary.quotas.quotas.max_active_workflows, 50);
+
+  // Set workflow quota to current active count so next creation fails with 429
+  const currentWorkflows = summary.quotas.usage.workflows;
+  const patchRes = call(store, "PATCH", "observability/quotas", {
+    token,
+    body: { max_active_workflows: currentWorkflows, max_sandbox_runs_per_month: 1 },
+  });
+  assert.equal(patchRes.status, 200);
+
+  const blockedWorkflow = call(store, "POST", "workflows", {
+    token,
+    body: { name: "Blocked Workflow", definition: { nodes: [], edges: [] } },
+  });
+  assert.equal(blockedWorkflow.status, 429);
+
+  // Setting 0 = unlimited restores creation
+  const unlimitedRes = call(store, "PATCH", "observability/quotas", {
+    token,
+    body: { max_active_workflows: 0 },
+  });
+  assert.equal(unlimitedRes.status, 200);
+  const allowedWorkflow = call(store, "POST", "workflows", {
+    token,
+    body: { name: "Unlimited Workflow", definition: { nodes: [], edges: [] } },
+  });
+  assert.equal(allowedWorkflow.status, 201);
+});
