@@ -220,6 +220,13 @@
 
 ## Bitácora de Avances (Delivery Log)
 
+### 2026-12-15 — Fix CI Fase 2A: `MissingGreenlet` tras `rollback()` y `endpoint_path` en webhooks (`feat/fase-2a-dlq-digests`, Antigravity)
+- **Contexto:** Al ejecutar GitHub Actions CI sobre el PR de Fase 2A (111 passed, 1 failed), `test_github_failure_captures_dlq_and_manual_retry_is_audited` falló con `sqlalchemy.exc.MissingGreenlet`.
+- **Causa y corrección (registrada en `INC-013` de `docs/LESSONS_LEARNED.md`):**
+  1. `backend/app/api/v1/webhooks.py`: `await session.rollback()` expira todos los objetos ORM (aun con `expire_on_commit=False`), por lo que leer `org.id` / `workflow.org_id` / `workflow.id` en el bloque `except:` disparaba un refresh síncrono. Se cachearon los UUIDs escalares antes del `try:` en `trigger_workflow`, `slack_slash_command`, `slack_interactions` y `github_webhook`, y se pasó `request.url.path` a `_capture_dlq` para registrar la ruta real `/api/v1/webhooks/...`.
+  2. `backend/tests/unit/test_fase2a_dlq_digest.py`: añadido test de regresión simulando expiración ORM tras `rollback()` en `github_webhook` (**82 passed**).
+- **Pruebas locales:** `ruff check .` (**0 errores**), `pytest tests/unit -v` (**82 passed**), `pytest tests/integration --collect-only` (**31 tests**).
+
 ### 2026-12-15 — Auditoría Final de Fase 2A + Cola de Fase 2B (`feat/fase-2a-dlq-digests`, Antigravity)
 - **Contexto:** Revisión línea por línea del commit `4551bff` (Partes 3 y 4 de Fase 2A) antes de abrir/mergear el PR a `main`, y preparación completa del siguiente hito (**Fase 2B — OAuth2**) para el agente programador.
 - **Resultado de auditoría:** Implementación muy sólida (`DigestService`, RLS/filtros explícitos, JSONB sin mutación in situ, RBAC `require_admin` en `POST /api/v1/orgs/digest/send`, suite de 15 tests unitarios + 4 tests E2E/RLS). Se detectó y corrigió **1 bug crítico de runtime**:
