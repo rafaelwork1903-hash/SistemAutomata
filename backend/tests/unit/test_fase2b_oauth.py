@@ -387,9 +387,172 @@ class TestOAuthServiceRefresh:
         assert exc_info.value.status_code == 400
         assert "refresh_token almacenado" in exc_info.value.detail
 
+    async def test_refresh_rejects_provider_mismatch_and_plain_pat(self) -> None:
+        session = _make_session()
+        org_id = uuid.uuid4()
+        service = OAuthService(session, org_id)
+
+        integration_id = uuid.uuid4()
+        existing = SimpleNamespace(
+            id=integration_id,
+            org_id=org_id,
+            provider="linear",
+            config={},
+            secret_envelope="encrypted",
+            status="connected",
+        )
+        session.get = AsyncMock(return_value=existing)
+
+        with patch("app.services.oauth_service.set_rls_org", new=AsyncMock()), pytest.raises(
+            Exception
+        ) as exc_info:
+            await service.refresh_integration_token(integration_id, expected_provider="slack")
+        assert exc_info.value.status_code == 400
+
+        with (
+            patch("app.services.oauth_service.set_rls_org", new=AsyncMock()),
+            patch("app.services.oauth_service.decrypt_secret", return_value="plain-pat-not-json"),
+            pytest.raises(Exception) as exc_info,
+        ):
+            await service.refresh_integration_token(integration_id, expected_provider="linear")
+        assert exc_info.value.status_code == 400
+
+
+class TestOAuthAuditRegressions:
+    async def test_nonce_store_json_serializable_and_expires_in_memory(self) -> None:
+        from app.services.oauth_service import _consume_nonce, _nonce_store, _store_nonce
+
+        _nonce_store.clear()
+        with patch.multiple("app.services.oauth_service.settings", redis_url=""):
+            await _store_nonce("fresh-nonce", 60)
+            assert await _consume_nonce("fresh-nonce") is True
+            assert await _consume_nonce("fresh-nonce") is False
+
+            # Expired entry in fallback store must be rejected.
+            _nonce_store["stale-nonce"] = {"expires_at": 1.0, "ttl_seconds": 1}
+            assert await _consume_nonce("stale-nonce") is False
+
+        # Redis path must serialize cleanly without TypeError on datetime.
+        fake_redis = MagicMock()
+        fake_redis.setex = AsyncMock()
+        fake_redis.aclose = AsyncMock()
+        fake_redis_module = SimpleNamespace(
+            Redis=SimpleNamespace(from_url=MagicMock(return_value=fake_redis))
+        )
+        with (
+            patch.multiple("app.services.oauth_service.settings", redis_url="redis://test:6379/0"),
+            patch.dict("sys.modules", {"redis.asyncio": fake_redis_module}),
+        ):
+            await _store_nonce("redis-nonce", 300)
+        fake_redis.setex.assert_awaited_once()
+        stored_json = json.loads(fake_redis.setex.await_args.args[2])
+        assert stored_json["ttl_seconds"] == 300
+        assert isinstance(stored_json["expires_at"], float)
+
+    async def test_public_callback_resolves_org_from_state_when_service_org_is_none(self) -> None:
+        session = _make_session()
+        org_id = uuid.uuid4()
+        user_id = uuid.uuid4()
+        service = OAuthService(session, org_id=None)
+
+        state = create_oauth_state_token(
+            user_id=str(user_id),
+            org_id=str(org_id),
+            provider="slack",
+            nonce="public-nonce",
+        )
+        with (
+            patch("app.services.oauth_service._consume_nonce", new=AsyncMock(return_value=True)),
+            patch.object(
+                service,
+                "_exchange_code_for_tokens",
+                new=AsyncMock(
+                    return_value={
+                        "ok": True,
+                        "access_token": "xoxb-slack-token",
+                        "refresh_token": "xoxe-slack-refresh",
+                        "scope": "chat:write,commands",
+                        "team": {"id": "T123", "name": "Acme"},
+                        "authed_user": {"id": "U999"},
+                    }
+                ),
+            ),
+            patch("app.services.oauth_service.set_rls_org", new=AsyncMock()) as set_rls,
+            patch("app.services.oauth_service.encrypt_secret", return_value="enc-slack"),
+            patch("app.services.audit_service.record_audit", new=AsyncMock()),
+        ):
+            integration = await service.handle_callback("slack", code="code-1", state=state)
+
+        set_rls.assert_awaited_once_with(session, org_id)
+        assert integration.org_id == org_id
+        assert integration.config["oauth_account"]["team_id"] == "T123"
+        assert integration.config["oauth_account"]["team_name"] == "Acme"
+        assert integration.config["oauth_account"]["user_id"] == "U999"
+        assert integration.config["scopes"] == ["chat:write", "commands"]
+
+    async def test_exchange_rejects_http_200_provider_error(self) -> None:
+        from app.services.oauth_service import OAuthError
+
+        session = _make_session()
+        service = OAuthService(session, uuid.uuid4())
+        mock_client = AsyncMock()
+        mock_client.__aenter__.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.raise_for_status = MagicMock()
+        mock_response.json.return_value = {"error": "bad_verification_code"}
+        mock_client.post.return_value = mock_response
+
+        with (
+            patch.multiple(
+                "app.services.oauth_service.settings",
+                github_oauth_client_id="cid",
+                github_oauth_client_secret="csec",
+            ),
+            patch("app.services.oauth_service.httpx.AsyncClient", return_value=mock_client),
+            pytest.raises(OAuthError),
+        ):
+            await service._exchange_code_for_tokens("github", "expired-code")
+
+    def test_connectors_and_schemas_extract_oauth_access_token_and_preserve_pat(self) -> None:
+        from datetime import UTC, datetime
+
+        from app.connectors.base import ConnectorContext
+        from app.core.crypto import encrypt_secret
+        from app.schemas.integration import IntegrationRead
+        from app.services.notification_router import decrypt_integration_secret
+
+        org_id = str(uuid.uuid4())
+        oauth_env = encrypt_secret(
+            org_id,
+            json.dumps({"access_token": "gho_secret_9876", "refresh_token": "r_1"}),
+        )
+        pat_env = encrypt_secret(org_id, "ghp_manual_pat_1234")
+
+        assert ConnectorContext(org_id=org_id, provider="github", secret_envelope=oauth_env).secret() == "gho_secret_9876"
+        assert ConnectorContext(org_id=org_id, provider="github", secret_envelope=pat_env).secret() == "ghp_manual_pat_1234"
+        assert decrypt_integration_secret(org_id, oauth_env) == "gho_secret_9876"
+        assert decrypt_integration_secret(org_id, pat_env) == "ghp_manual_pat_1234"
+
+        fake_integration = SimpleNamespace(
+            id=uuid.uuid4(),
+            org_id=uuid.UUID(org_id),
+            provider="github",
+            name="GitHub OAuth",
+            config={"auth_mode": "oauth2"},
+            status="connected",
+            last_error=None,
+            last_checked_at=None,
+            created_at=datetime.now(UTC),
+            secret_envelope=oauth_env,
+        )
+        read = IntegrationRead.from_integration(fake_integration)
+        assert read.secret_masked.endswith("9876")
+        assert "access_token" not in read.secret_masked
+
 
 __all__ = [
     "TestExtractAccessToken",
+    "TestOAuthAuditRegressions",
     "TestOAuthServiceBuildAuthorizeUrl",
     "TestOAuthServiceCatalog",
     "TestOAuthServiceHandleCallback",

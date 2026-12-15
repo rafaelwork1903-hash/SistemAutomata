@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connectors import ConnectorContext, ConnectorError
 from app.connectors.webpush import WebPushConnector
-from app.core.crypto import decrypt_secret
+from app.core.crypto import decrypt_secret, extract_access_token
 from app.db.models import (
     Channel,
     DeliveryStatus,
@@ -218,7 +218,7 @@ def decrypt_integration_secret(org_id: str, envelope: str | None) -> str | None:
     if not envelope:
         return None
     try:
-        return decrypt_secret(org_id, envelope)
+        return extract_access_token(decrypt_secret(org_id, envelope))
     except Exception:  # noqa: BLE001 - never leak vault errors to callers
         return None
 

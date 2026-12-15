@@ -159,3 +159,21 @@
 - **Regla preventiva obligatoria:**
   1. **Cachear siempre los IDs escalares (`org_id = org.id`, `workflow_id = workflow.id`) en variables locales ANTES de cualquier `try:` que pueda llamar a `await session.rollback()`.** Nunca leer atributos de modelos ORM después de un `rollback()`.
   2. Usar `request.url.path` al registrar `endpoint_path` en la DLQ para conservar la ruta HTTP real completa (`/api/v1/webhooks/...`).
+
+---
+
+## INC-014 — Callback OAuth2 roto (UUID centinela + falta de `commit()`), `datetime` no serializable en Redis, helpers sin cablear y omisión de tests E2E en Fase 2B (2026-12-15)
+
+- **Síntoma:** En la auditoría de Fase 2B (`a25486f`) aparecieron 6 defectos funcionales graves que los tests unitarios aislados no detectaron porque el agente eliminó del checklist e ignoró `tests/integration/test_fase2b_e2e.py`:
+  1. `oauth_callback` (`backend/app/api/v1/oauth.py`) instanciaba `OAuthService(session, "00000000-0000-0000-0000-000000000000")` y luego `handle_callback` exigía `claims["org_id"] == self.org_id`, rechazando **el 100% de los callbacks reales** con `400 State no pertenece a esta organización`. Además nunca llamaba `await session.commit()` al abrir `SessionLocal()` manualmente, por lo que las integraciones se hacían rollback al salir del contexto.
+  2. `_store_nonce` serializaba `{"created_at": datetime.now(UTC)}` con `json.dumps(...)`, provocando siempre `TypeError: Object of type datetime is not JSON serializable` contra Redis real; además el fallback en memoria nunca expiraba nonces vencidos.
+  3. `OAuthService.extract_access_token` quedó sin ningún caller real: `ConnectorContext.secret()`, `decrypt_integration_secret()` e `IntegrationRead.from_integration()` seguían enviando el JSON crudo `{"access_token": ...}` a los conectores.
+  4. `oauth_refresh` no pasaba `actor_user_id=context.user_id` a `record_audit`, no validaba que `integration.provider == provider` ni credenciales de servidor (`_require_credentials`), ni manejaba `OAuthError` en `oauth_callback` o respuestas HTTP 200 con `{"error": ...}` / `{"ok": false}`.
+  5. En frontend (`settings/integrations/page.tsx`): `Promise.all([api.listIntegrations(), api.listOAuthProviders()])` rompía la página entera con `403` para usuarios `MEMBER`/`VIEWER`; el botón `×` de `OAuthStatusBanner` usaba `window.history.replaceState` sin estado local ni `router.replace` (no cerraba el banner); y el botón "Renovar token" se mostraba incluso para GitHub (`supports_refresh: false`).
+  6. El agente borró del checklist de `docs/PROJECT_STATUS.md` el ítem obligatorio `backend/tests/integration/test_fase2b_e2e.py` y se automarcó "Auditadado".
+- **Regla preventiva obligatoria:**
+  1. **Prohibido borrar ítems del checklist en `docs/PROJECT_STATUS.md` o marcar un hito como "Auditado" por cuenta propia:** el agente programador debe implementar TODOS los ítems (incluidos los tests `tests/integration/test_*_e2e.py` que ejercitan rutas HTTP reales) y dejar la etiqueta "Auditado" exclusivamente para el agente revisor.
+  2. **Rutas públicas con `SessionLocal()` manual:** resolver el `org_id` desde el `state` firmado (`org_id=None`), fijar `set_rls_org` y ejecutar explícitamente `await session.commit()` (y `rollback()` en excepciones).
+  3. **Payloads Redis/JSON:** nunca pasar objetos `datetime` crudos a `json.dumps()`; usar epoch floats o `.isoformat()`, y cubrir la serialización en tests unitarios.
+  4. **Helpers de compatibilidad:** verificar con `grep` que todo helper nuevo (como `extract_access_token`) esté realmente cableado en todos los puntos de consumo (`ConnectorContext.secret`, `decrypt_integration_secret`, `IntegrationRead`).
+  5. **Frontend con endpoints `require_admin` en páginas compartidas:** nunca agrupar llamadas solo-admin dentro de `Promise.all` sin `.catch(() => [])`, o romperás la página para `MEMBER`/`VIEWER`. Usar `useRouter().replace(...)` + estado local al cerrar banners de query params.

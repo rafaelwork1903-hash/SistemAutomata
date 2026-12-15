@@ -13,12 +13,15 @@ el flujo contra replay y manipulación.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import uuid
+from urllib.parse import quote_plus
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from fastapi.responses import RedirectResponse
 
 from app.api.deps import TenantContext, require_admin
 from app.core.config import settings
-from app.services.oauth_service import OAUTH_PROVIDERS, OAuthService
+from app.services.oauth_service import OAUTH_PROVIDERS, OAuthError, OAuthService
 
 router = APIRouter(prefix="/oauth", tags=["oauth"])
 
@@ -67,31 +70,44 @@ async def oauth_callback(
     if response_mode not in ("redirect", "json"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="response_mode inválido")
 
-    # Necesitamos una sesión para validar el state y crear la integración.
-    # El callback es público: no hay TenantContext, así que abrimos una sesión
-    # sin RLS y dejamos que OAuthService.handle_callback fije el contexto
-    # del org desde el state firmado.
     from app.db.session import SessionLocal
 
+    frontend_base = settings.frontend_base_url.rstrip("/")
+
     async with SessionLocal() as session:
-        service = OAuthService(session, "00000000-0000-0000-0000-000000000000")
+        service = OAuthService(session)
         try:
             integration = await service.handle_callback(
                 provider=provider, code=code, state=state, error=error
             )
-        except HTTPException:
+            await session.commit()
+        except HTTPException as exc:
+            await session.rollback()
             if response_mode == "json":
                 raise
+            reason = error or ("state_invalid" if "state" in str(exc.detail).lower() else str(exc.detail))
             return RedirectResponse(
                 url=(
-                    f"{settings.frontend_base_url}"
-                    f"/settings/integrations?oauth_status=error&provider={provider}"
-                    f"&reason=state_invalid"
+                    f"{frontend_base}/settings/integrations"
+                    f"?oauth_status=error&provider={quote_plus(provider)}"
+                    f"&reason={quote_plus(reason)}"
                 ),
                 status_code=status.HTTP_302_FOUND,
             )
-
-    frontend_base = settings.frontend_base_url
+        except OAuthError as exc:
+            await session.rollback()
+            if response_mode == "json":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+                ) from exc
+            return RedirectResponse(
+                url=(
+                    f"{frontend_base}/settings/integrations"
+                    f"?oauth_status=error&provider={quote_plus(provider)}"
+                    f"&reason={quote_plus(str(exc))}"
+                ),
+                status_code=status.HTTP_302_FOUND,
+            )
 
     if response_mode == "json":
         return {
@@ -106,7 +122,7 @@ async def oauth_callback(
     return RedirectResponse(
         url=(
             f"{frontend_base}/settings/integrations"
-            f"?oauth_status=connected&provider={provider}"
+            f"?oauth_status=connected&provider={quote_plus(provider)}"
             f"&integration_id={integration.id}"
         ),
         status_code=status.HTTP_302_FOUND,
@@ -116,7 +132,7 @@ async def oauth_callback(
 @router.post("/{provider}/{integration_id}/refresh", response_model=dict)
 async def oauth_refresh(
     provider: str,
-    integration_id: str,
+    integration_id: uuid.UUID = Path(...),
     context: TenantContext = Depends(require_admin),
 ) -> dict:
     """Refresca el token OAuth2 de una integración de la organización."""
@@ -124,10 +140,14 @@ async def oauth_refresh(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Proveedor OAuth2 no soportado")
     service = OAuthService(context.session, context.org_id)
     try:
-        integration = await service.refresh_integration_token(integration_id)
+        integration = await service.refresh_integration_token(
+            integration_id,
+            expected_provider=provider,
+            actor_user_id=context.user_id,
+        )
     except HTTPException:
         raise
-    except Exception as exc:
+    except OAuthError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     config = integration.config or {}
     return {

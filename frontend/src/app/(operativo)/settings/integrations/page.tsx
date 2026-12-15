@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, Suspense } from "react";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api-client";
 import { Card } from "@/components/ui/card";
 import type { Integration, OAuthProvider, Provider } from "@/lib/types";
@@ -19,18 +19,24 @@ const PROVIDER_LABEL: Record<string, string> = {
   mcp: "MCP",
 };
 
-function OAuthStatusBanner({ onClose }: { onClose: () => void }) {
+const REFRESHABLE_PROVIDERS = new Set<string>(["gmail", "linear", "slack"]);
+
+function OAuthStatusBanner() {
+  const router = useRouter();
   const searchParams = useSearchParams();
+  const [dismissed, setDismissed] = useState(false);
   const status = searchParams.get("oauth_status");
   const provider = searchParams.get("provider");
   const reason = searchParams.get("reason");
 
-  if (!status) return null;
+  if (!status || dismissed) return null;
 
-  const isError = status === "error";
-  const isConnected = status === "connected";
+  const handleClose = () => {
+    setDismissed(true);
+    router.replace("/settings/integrations");
+  };
 
-  if (isError) {
+  if (status === "error") {
     return (
       <div className="flex items-center gap-3 rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-200">
         <AlertCircle className="h-5 w-5 flex-shrink-0" />
@@ -38,17 +44,31 @@ function OAuthStatusBanner({ onClose }: { onClose: () => void }) {
           Error en la conexión OAuth2 con {provider?.toUpperCase() || "proveedor"}:
           {reason === "state_invalid" ? " Estado inválido o expirado (replay)" : ` ${reason || "Desconocido"}`}
         </span>
-        <button onClick={onClose} className="ml-auto text-red-400 hover:text-red-200">×</button>
+        <button
+          type="button"
+          onClick={handleClose}
+          aria-label="Cerrar aviso"
+          className="ml-auto text-red-400 hover:text-red-200"
+        >
+          ×
+        </button>
       </div>
     );
   }
 
-  if (isConnected) {
+  if (status === "connected") {
     return (
       <div className="flex items-center gap-3 rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-sm text-green-200">
         <CheckCircle className="h-5 w-5 flex-shrink-0" />
         <span>Integración OAuth2 con {provider?.toUpperCase() || "proveedor"} conectada correctamente</span>
-        <button onClick={onClose} className="ml-auto text-green-400 hover:text-green-200">×</button>
+        <button
+          type="button"
+          onClick={handleClose}
+          aria-label="Cerrar aviso"
+          className="ml-auto text-green-400 hover:text-green-200"
+        >
+          ×
+        </button>
       </div>
     );
   }
@@ -63,6 +83,7 @@ export default function SettingsIntegrationsPage() {
   const [loading, setLoading] = useState(true);
   const [oauthLoading, setOauthLoading] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [openForm, setOpenForm] = useState(false);
   const [form, setForm] = useState({ provider: "linear", name: "", config: "", secret: "" });
   const [testing, setTesting] = useState<string | null>(null);
@@ -74,7 +95,7 @@ export default function SettingsIntegrationsPage() {
     try {
       const [intData, oauthData] = await Promise.all([
         api.listIntegrations(),
-        api.listOAuthProviders(),
+        api.listOAuthProviders().catch(() => [] as OAuthProvider[]),
       ]);
       setIntegrations(intData || []);
       setOauthProviders(oauthData || []);
@@ -92,9 +113,10 @@ export default function SettingsIntegrationsPage() {
   const handleOAuthAuthorize = async (provider: Provider, name?: string) => {
     setOauthLoading(true);
     setError("");
+    setNotice("");
     try {
       const res = await api.getOAuthAuthorizeUrl(provider, name);
-      // Redirigir al authorize_url del proveedor (navegación externa)
+      // Redirigir al authorize_url del proveedor (navegación externa a otro origen)
       window.location.href = res.authorize_url;
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Error iniciando OAuth2");
@@ -105,8 +127,11 @@ export default function SettingsIntegrationsPage() {
 
   const handleRefresh = async (provider: Provider, integrationId: string) => {
     setRefreshing(integrationId);
+    setError("");
+    setNotice("");
     try {
       await api.refreshOAuthIntegration(provider, integrationId);
+      setNotice(`Token OAuth2 de ${PROVIDER_LABEL[provider] || provider} renovado correctamente.`);
       await load();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Error refrescando token");
@@ -118,9 +143,17 @@ export default function SettingsIntegrationsPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setNotice("");
     let config: Record<string, unknown> = {};
     try {
-      if (form.config.trim()) config = JSON.parse(form.config);
+      if (form.config.trim()) {
+        const parsed: unknown = JSON.parse(form.config);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+          setError("Config JSON debe ser un objeto (ej. {\"team\": \"OPS\"})");
+          return;
+        }
+        config = parsed as Record<string, unknown>;
+      }
     } catch {
       setError("Config JSON inválida");
       return;
@@ -163,10 +196,15 @@ export default function SettingsIntegrationsPage() {
     }
   };
 
+  const canRefreshProvider = (provider: Provider): boolean => {
+    const match = oauthProviders.find((p) => p.provider === provider);
+    return match ? match.supports_refresh : REFRESHABLE_PROVIDERS.has(provider);
+  };
+
   return (
     <div className="space-y-6">
       <Suspense fallback={<div className="h-8 animate-pulse bg-zinc-800 rounded" />}>
-        <OAuthStatusBanner onClose={() => window.history.replaceState({}, "", "/settings/integrations")} />
+        <OAuthStatusBanner />
       </Suspense>
 
       <div className="flex items-center justify-between">
@@ -188,36 +226,45 @@ export default function SettingsIntegrationsPage() {
         </div>
       )}
 
-      {/* Conexión rápida OAuth2 */}
-      <Card className="p-4">
-        <h2 className="text-sm font-semibold text-zinc-200 mb-3">Conexión rápida OAuth2</h2>
-        <p className="text-xs text-zinc-500 mb-3">
-          Conecta servicios con un solo clic usando OAuth2. Los tokens se almacenan cifrados en la bóveda.
-        </p>
-        <div className="flex flex-wrap gap-3">
-          {oauthProviders.map((op) => (
-            <button
-              key={op.provider}
-              disabled={!op.configured || oauthLoading}
-              onClick={() => handleOAuthAuthorize(op.provider, op.provider)}
-              className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${
-                op.configured
-                  ? "bg-surface-overlay border-line hover:bg-surface-hover text-zinc-100"
-                  : "bg-zinc-800/50 border-zinc-700 text-zinc-500 cursor-not-allowed"
-              }`}
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span>{PROVIDER_LABEL[op.provider] || op.provider}</span>
-              {!op.configured && (
-                <span className="ml-auto text-xs text-zinc-500">No configurado en servidor</span>
-              )}
-              {op.supports_refresh && (
-                <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-blue-900/30 text-blue-400">Refresh</span>
-              )}
-            </button>
-          ))}
+      {notice && (
+        <div className="rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-sm text-green-200">
+          {notice}
         </div>
-      </Card>
+      )}
+
+      {/* Conexión rápida OAuth2 (solo visible para administradores) */}
+      {oauthProviders.length > 0 && (
+        <Card className="p-4">
+          <h2 className="text-sm font-semibold text-zinc-200 mb-3">Conexión rápida OAuth2</h2>
+          <p className="text-xs text-zinc-500 mb-3">
+            Conecta servicios con un solo clic usando OAuth2. Los tokens se almacenan cifrados en la bóveda.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            {oauthProviders.map((op) => (
+              <button
+                key={op.provider}
+                type="button"
+                disabled={!op.configured || oauthLoading}
+                onClick={() => handleOAuthAuthorize(op.provider)}
+                className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-sm font-medium transition-colors ${
+                  op.configured
+                    ? "bg-surface-overlay border-line hover:bg-surface-hover text-zinc-100"
+                    : "bg-zinc-800/50 border-zinc-700 text-zinc-500 cursor-not-allowed"
+                }`}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{PROVIDER_LABEL[op.provider] || op.provider}</span>
+                {!op.configured && (
+                  <span className="ml-auto text-xs text-zinc-500">No configurado en servidor</span>
+                )}
+                {op.supports_refresh && (
+                  <span className="ml-2 text-[10px] px-1.5 py-0.5 rounded bg-blue-900/30 text-blue-400">Refresh</span>
+                )}
+              </button>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* Tabla de integraciones existentes */}
       <div className="overflow-x-auto">
@@ -288,7 +335,7 @@ export default function SettingsIntegrationsPage() {
                           </>
                         )}
                       </button>
-                      {i.config?.auth_mode === "oauth2" && (
+                      {i.config?.auth_mode === "oauth2" && canRefreshProvider(i.provider) && (
                         <button
                           disabled={refreshing === i.id}
                           onClick={() => handleRefresh(i.provider, i.id)}

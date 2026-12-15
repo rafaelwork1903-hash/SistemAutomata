@@ -9,6 +9,7 @@ decrypted with another tenant's key. Ciphertexts are stored as
 import base64
 import hashlib
 import hmac
+import json
 import os
 from typing import Literal
 
@@ -84,10 +85,25 @@ def mask_secret(secret: str, keep: int = 4) -> str:
     return "•" * max(len(secret) - keep, 4) + tail
 
 
+def extract_access_token(secret_envelope_plaintext: str) -> str:
+    """Extract an OAuth2 ``access_token`` from JSON vault plaintext, or return PAT as-is."""
+    text = (secret_envelope_plaintext or "").strip()
+    if not text:
+        return ""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return text
+    if isinstance(data, dict) and isinstance(data.get("access_token"), str):
+        return data["access_token"]
+    return text
+
+
 __all__ = [
     "VaultError",
     "decrypt_secret",
     "derive_org_key",
     "encrypt_secret",
+    "extract_access_token",
     "mask_secret",
 ]

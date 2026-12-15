@@ -35,7 +35,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 
 from app.core.config import settings
-from app.core.crypto import decrypt_secret, encrypt_secret
+from app.core.crypto import VaultError, decrypt_secret, encrypt_secret, extract_access_token
 from app.core.security import (
     TOKEN_TYPE_OAUTH_STATE,
     create_oauth_state_token,
@@ -86,7 +86,9 @@ def _is_redis_available() -> bool:
 
 async def _store_nonce(nonce: str, ttl_seconds: int) -> None:
     """Store a single-use nonce with TTL (Redis preferred, memory fallback)."""
-    entry = {"created_at": datetime.now(UTC), "ttl_seconds": ttl_seconds}
+    ttl = max(int(ttl_seconds), 1)
+    now_ts = datetime.now(UTC).timestamp()
+    entry = {"created_at": now_ts, "expires_at": now_ts + ttl, "ttl_seconds": ttl}
     if _is_redis_available():
         try:
             redis = __import__("redis.asyncio", fromlist=["Redis"]).Redis.from_url(
@@ -95,7 +97,7 @@ async def _store_nonce(nonce: str, ttl_seconds: int) -> None:
             try:
                 await redis.setex(
                     f"oauth:state:{nonce}",
-                    ttl_seconds,
+                    ttl,
                     json.dumps(entry),
                 )
             finally:
@@ -107,7 +109,7 @@ async def _store_nonce(nonce: str, ttl_seconds: int) -> None:
 
 
 async def _consume_nonce(nonce: str) -> bool:
-    """Atomically consume a nonce once. Returns True if it was valid and consumed."""
+    """Atomically consume a nonce once. Returns True if it was valid and unexpired."""
     if _is_redis_available():
         try:
             redis = __import__("redis.asyncio", fromlist=["Redis"]).Redis.from_url(
@@ -120,7 +122,12 @@ async def _consume_nonce(nonce: str) -> bool:
                 await redis.aclose()
         except Exception:
             logger.warning("Redis unavailable for OAuth nonce consumption; using in-memory fallback", exc_info=True)
-    return _nonce_store.pop(nonce, None) is not None
+    now_ts = datetime.now(UTC).timestamp()
+    expired_keys = [k for k, v in _nonce_store.items() if float(v.get("expires_at", 0)) <= now_ts]
+    for key in expired_keys:
+        _nonce_store.pop(key, None)
+    entry = _nonce_store.pop(nonce, None)
+    return entry is not None and float(entry.get("expires_at", 0)) > now_ts
 
 
 class OAuthError(Exception):
@@ -130,9 +137,9 @@ class OAuthError(Exception):
 class OAuthService:
     """Secure OAuth2 service for tenant-scoped connector integrations."""
 
-    def __init__(self, session: Any, org_id: str | uuid.UUID):
+    def __init__(self, session: Any, org_id: str | uuid.UUID | None = None):
         self.session = session
-        self.org_id = uuid.UUID(str(org_id))
+        self.org_id: uuid.UUID | None = uuid.UUID(str(org_id)) if org_id is not None else None
 
     # ------------------------------------------------------------------ catalog
 
@@ -200,6 +207,8 @@ class OAuthService:
         """Build the provider authorization URL with a signed, single-use ``state``."""
         if provider not in OAUTH_PROVIDERS:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Proveedor OAuth2 no soportado: {provider!r}")
+        if self.org_id is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Contexto de organización requerido")
         self._require_credentials(provider)
 
         user_id_str = str(user_id)
@@ -274,8 +283,17 @@ class OAuthService:
 
         if claims.get("provider") != provider:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="State no coincide con el proveedor")
-        if str(claims.get("org_id")) != str(self.org_id):
+        raw_state_org = claims.get("org_id")
+        try:
+            state_org_id = uuid.UUID(str(raw_state_org))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="State sin organización válida"
+            ) from exc
+        if self.org_id is not None and state_org_id != self.org_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="State no pertenece a esta organización")
+        target_org_id = self.org_id or state_org_id
+        self.org_id = target_org_id
 
         nonce = claims.get("nonce")
         if not nonce or not await _consume_nonce(nonce):
@@ -288,12 +306,14 @@ class OAuthService:
         token_data = await self._exchange_code_for_tokens(provider, code)
 
         # Bind RLS context before touching the DB (INC-004).
-        await set_rls_org(self.session, self.org_id)
+        await set_rls_org(self.session, target_org_id)
 
-        access_token = token_data.get("access_token", "")
+        access_token = str(token_data.get("access_token") or "")
+        if not access_token:
+            raise OAuthError(f"{provider} no devolvió access_token")
         refresh_token = token_data.get("refresh_token")
         token_type = token_data.get("token_type", "Bearer")
-        scope = token_data.get("scope", " ")
+        scope = str(token_data.get("scope") or "")
         expires_in = token_data.get("expires_in")
 
         token_payload: dict[str, Any] = {
@@ -308,19 +328,27 @@ class OAuthService:
                 datetime.now(UTC) + timedelta(seconds=int(expires_in))
             ).isoformat()
 
-        oauth_account = {
+        oauth_account: dict[str, Any] = {
             k: v
             for k, v in token_data.items()
             if k in ("login", "id", "email", "team_id", "team_name", "user_id", "scope")
             and v is not None
         }
+        if isinstance(token_data.get("team"), dict):
+            if token_data["team"].get("id"):
+                oauth_account.setdefault("team_id", token_data["team"]["id"])
+            if token_data["team"].get("name"):
+                oauth_account.setdefault("team_name", token_data["team"]["name"])
+        if isinstance(token_data.get("authed_user"), dict) and token_data["authed_user"].get("id"):
+            oauth_account.setdefault("user_id", token_data["authed_user"]["id"])
 
         name = integration_name or f"{provider.title()} OAuth"
         now = datetime.now(UTC)
 
+        scopes_parsed = [s for s in scope.replace(",", " ").split() if s]
         config: dict[str, Any] = {
             "auth_mode": "oauth2",
-            "scopes": scope_list if (scope_list := scope.split()) else OAUTH_DEFAULT_SCOPES[provider],
+            "scopes": scopes_parsed or OAUTH_DEFAULT_SCOPES[provider],
             "token_expires_at": token_payload.get("expires_at"),
             "oauth_account": oauth_account,
         }
@@ -328,7 +356,7 @@ class OAuthService:
         existing = (
             await self.session.execute(
                 select(Integration).where(
-                    Integration.org_id == self.org_id,
+                    Integration.org_id == target_org_id,
                     Integration.provider == provider,
                     Integration.name == name,
                 )
@@ -337,22 +365,22 @@ class OAuthService:
 
         if existing is not None:
             integration = existing
-            integration.config = {**integration.config, **config}
-            integration.secret_envelope = encrypt_secret(str(self.org_id), json.dumps(token_payload))
+            integration.config = {**(integration.config or {}), **config}
+            integration.secret_envelope = encrypt_secret(str(target_org_id), json.dumps(token_payload))
             integration.status = IntegrationStatus.CONNECTED.value
             integration.last_error = None
             integration.last_checked_at = now
         else:
             integration = Integration(
-                org_id=self.org_id,
+                org_id=target_org_id,
                 provider=provider,
                 name=name,
                 config=config,
-                secret_envelope=encrypt_secret(str(self.org_id), json.dumps(token_payload)),
+                secret_envelope=encrypt_secret(str(target_org_id), json.dumps(token_payload)),
                 status=IntegrationStatus.CONNECTED.value,
                 last_error=None,
                 last_checked_at=now,
-                created_by=uuid.UUID(str(claims.get("sub") or user_id_str)) if claims.get("sub") else None,
+                created_by=uuid.UUID(user_id_str) if user_id_str else None,
             )
             self.session.add(integration)
 
@@ -362,8 +390,8 @@ class OAuthService:
 
         await record_audit(
             self.session,
-            org_id=self.org_id,
-            actor_user_id=uuid.UUID(str(claims.get("sub"))) if claims.get("sub") else None,
+            org_id=target_org_id,
+            actor_user_id=uuid.UUID(user_id_str) if user_id_str else None,
             actor_type="user",
             action="integration.oauth_connected",
             resource_type="integration",
@@ -376,6 +404,7 @@ class OAuthService:
     # ------------------------------------------------------------------ token exchange
 
     async def _exchange_code_for_tokens(self, provider: str, code: str) -> dict[str, Any]:
+        self._require_credentials(provider)
         client_id = self._client_id_for(provider)
         client_secret = self._client_secret_for(provider)
         redirect_uri = f"{settings.oauth_redirect_base_url.rstrip('/')}/api/v1/oauth/{provider}/callback"
@@ -392,7 +421,7 @@ class OAuthService:
                     },
                     headers={"Accept": "application/json"},
                 )
-            elif provider in ("slack", "linear"):
+            elif provider == "slack":
                 response = await client.post(
                     OAUTH_TOKEN_URLS[provider],
                     data={
@@ -402,7 +431,7 @@ class OAuthService:
                         "redirect_uri": redirect_uri,
                     },
                 )
-            else:  # gmail
+            else:  # linear & gmail
                 response = await client.post(
                     OAUTH_TOKEN_URLS[provider],
                     data={
@@ -427,9 +456,18 @@ class OAuthService:
             raise OAuthError(detail) from exc
 
         try:
-            return response.json()
+            data = response.json()
         except ValueError as exc:
             raise OAuthError(f"Respuesta no JSON de {provider}") from exc
+
+        if not isinstance(data, dict):
+            raise OAuthError(f"Respuesta inesperada de {provider}")
+        if data.get("ok") is False or data.get("error"):
+            err = data.get("error_description") or data.get("error") or "oauth_error"
+            raise OAuthError(f"Error OAuth2 de {provider}: {err}")
+        if not data.get("access_token"):
+            raise OAuthError(f"Respuesta de {provider} sin access_token")
+        return data
 
     # ------------------------------------------------------------------ refresh
 
@@ -437,15 +475,23 @@ class OAuthService:
         self,
         integration_id: str | uuid.UUID,
         *,
+        expected_provider: str | None = None,
         actor_user_id: str | uuid.UUID | None = None,
     ) -> Integration:
         """Refresh an OAuth2 integration's access token, re-encrypting the envelope."""
-        integration_id = uuid.UUID(str(integration_id))
+        if self.org_id is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Contexto de organización requerido")
+        integration_uuid = uuid.UUID(str(integration_id))
         await set_rls_org(self.session, self.org_id)
 
-        integration = await self.session.get(Integration, integration_id)
+        integration = await self.session.get(Integration, integration_uuid)
         if integration is None or integration.org_id != self.org_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Integración no encontrada")
+        if expected_provider is not None and integration.provider != expected_provider:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"La integración pertenece a {integration.provider}, no a {expected_provider}",
+            )
         if integration.provider not in OAUTH_PROVIDERS:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Integración no es OAuth2")
         if integration.provider not in OAUTH_REFRESHABLE:
@@ -454,8 +500,20 @@ class OAuthService:
                 detail=f"El proveedor {integration.provider} no soporta refresh de token",
             )
 
-        plaintext = decrypt_secret(str(self.org_id), integration.secret_envelope or "")
-        token_payload = json.loads(plaintext)
+        try:
+            plaintext = decrypt_secret(str(self.org_id), integration.secret_envelope or "")
+            token_payload = json.loads(plaintext)
+        except (VaultError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="La integración no contiene credenciales OAuth2 válidas",
+            ) from exc
+        if not isinstance(token_payload, dict):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="La integración no contiene credenciales OAuth2 válidas",
+            )
+
         refresh_token = token_payload.get("refresh_token")
         if not refresh_token:
             raise HTTPException(
@@ -463,6 +521,7 @@ class OAuthService:
                 detail="No hay refresh_token almacenado; reconecte la integración",
             )
 
+        self._require_credentials(integration.provider)
         client_id = self._client_id_for(integration.provider)
         client_secret = self._client_secret_for(integration.provider)
 
@@ -477,21 +536,16 @@ class OAuthService:
                         "grant_type": "refresh_token",
                     },
                 )
-            elif integration.provider in ("slack", "linear"):
-                kwargs: dict[str, Any] = {
+            else:  # slack & linear
+                form_data: dict[str, Any] = {
                     "client_id": client_id,
                     "client_secret": client_secret,
                     "refresh_token": refresh_token,
                     "grant_type": "refresh_token",
                 }
-                if integration.provider == "linear":
-                    response = await client.post(
-                        OAUTH_TOKEN_URLS[integration.provider], json=kwargs
-                    )
-                else:
-                    response = await client.post(
-                        OAUTH_TOKEN_URLS[integration.provider], data=kwargs
-                    )
+                response = await client.post(
+                    OAUTH_TOKEN_URLS[integration.provider], data=form_data
+                )
 
         try:
             response.raise_for_status()
@@ -499,11 +553,20 @@ class OAuthService:
             detail = f"Error refrescando token de {integration.provider}: {exc.response.status_code}"
             raise OAuthError(detail) from exc
 
-        token_data = response.json()
-        new_access = token_data.get("access_token")
-        new_refresh = token_data.get("refresh_token", refresh_token)
+        try:
+            token_data = response.json()
+        except ValueError as exc:
+            raise OAuthError(f"Respuesta no JSON al refrescar {integration.provider}") from exc
+        if not isinstance(token_data, dict) or token_data.get("ok") is False or token_data.get("error"):
+            err = token_data.get("error_description") or token_data.get("error") if isinstance(token_data, dict) else "invalid_response"
+            raise OAuthError(f"Error refrescando token de {integration.provider}: {err}")
+
+        new_access = str(token_data.get("access_token") or "")
+        if not new_access:
+            raise OAuthError(f"Respuesta de refresh de {integration.provider} sin access_token")
+        new_refresh = token_data.get("refresh_token") or refresh_token
         token_type = token_data.get("token_type", token_payload.get("token_type", "Bearer"))
-        scope = token_data.get("scope", token_payload.get("scope", ""))
+        scope = str(token_data.get("scope") or token_payload.get("scope") or "")
         expires_in = token_data.get("expires_in")
 
         updated_payload: dict[str, Any] = {
@@ -520,7 +583,8 @@ class OAuthService:
         integration.secret_envelope = encrypt_secret(str(self.org_id), json.dumps(updated_payload))
         config = dict(integration.config or {})
         config["token_expires_at"] = updated_payload.get("expires_at")
-        config["scopes"] = scope.split() if scope else config.get("scopes", OAUTH_DEFAULT_SCOPES[integration.provider])
+        scopes_parsed = [s for s in scope.replace(",", " ").split() if s]
+        config["scopes"] = scopes_parsed or config.get("scopes", OAUTH_DEFAULT_SCOPES[integration.provider])
         integration.config = config
         integration.status = IntegrationStatus.CONNECTED.value
         integration.last_error = None
@@ -533,7 +597,7 @@ class OAuthService:
             self.session,
             org_id=self.org_id,
             actor_user_id=uuid.UUID(str(actor_user_id)) if actor_user_id else None,
-            actor_type="user",
+            actor_type="user" if actor_user_id else "system",
             action="integration.oauth_refreshed",
             resource_type="integration",
             resource_id=integration.id,
@@ -546,22 +610,8 @@ class OAuthService:
 
     @staticmethod
     def extract_access_token(secret_envelope_plaintext: str) -> str:
-        """Return an access token from decrypted vault plaintext.
-
-        If the plaintext is JSON with an ``access_token`` field (OAuth2),
-        return it.  If it is a plain PAT/API key string, return it as-is so
-        existing connectors keep working unchanged.
-        """
-        text = (secret_envelope_plaintext or "").strip()
-        if not text:
-            return ""
-        try:
-            data = json.loads(text)
-        except ValueError:
-            return text
-        if isinstance(data, dict) and isinstance(data.get("access_token"), str):
-            return data["access_token"]
-        return text
+        """Delegate to ``app.core.crypto.extract_access_token``."""
+        return extract_access_token(secret_envelope_plaintext)
 
 
 # Convenience aliases
