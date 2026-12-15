@@ -30,6 +30,7 @@ RLS_TABLES: tuple[str, ...] = (
     "audit_logs",
     "push_subscriptions",
     "webhook_deliveries",
+    "sandbox_runs",
 )
 
 APP_ROLE = "sistemautomata_app"

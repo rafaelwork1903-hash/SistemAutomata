@@ -19,16 +19,19 @@ from app.connectors import (
     GenericHTTPConnector,
     get_connector,
 )
+from app.core.crypto import decrypt_secret, extract_access_token
 from app.db.models import (
     ActorType,
     Integration,
     IntegrationStatus,
     Provider,
+    SandboxStatus,
     Task,
     TaskStatus,
 )
 from app.services.audit_service import record_audit
 from app.services.notification_router import NotificationRouter
+from app.services.sandbox_service import SandboxError, SandboxService
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +94,8 @@ class OrgToolExecutor:
             return await self._exec_notify(args)
         if name == "update_task":
             return await self._exec_update_task(args)
+        if name == "sandbox_run":
+            return await self._exec_sandbox(args)
         if name.startswith("mcp__"):
             return await self._exec_mcp(name, args)
         return {"ok": False, "error": f"No executor handler for tool {name!r}"}
@@ -339,6 +344,49 @@ class OrgToolExecutor:
         except MCPError as exc:
             return {"ok": False, "error": str(exc)}
         return {"ok": not result.is_error, "content": result.content}
+
+    async def _resolve_github_token(self) -> str | None:
+        try:
+            integration = await self._get_integration(Provider.GITHUB.value)
+        except RuntimeError:
+            return None
+        if not integration.secret_envelope:
+            return None
+        plaintext = decrypt_secret(str(self.org_id), integration.secret_envelope)
+        token = extract_access_token(plaintext)
+        return token or None
+
+    async def _exec_sandbox(self, args: dict[str, Any]) -> dict[str, Any]:
+        repo_url = args.get("repo_url")
+        use_token = bool(args.get("use_github_token", True))
+        github_token: str | None = None
+        if repo_url and use_token:
+            github_token = await self._resolve_github_token()
+
+        service = SandboxService(self.session, self.org_id)
+        try:
+            run = await service.execute_in_sandbox(
+                self.org_id,
+                repo_url=str(repo_url) if repo_url else None,
+                ref=str(args["ref"]) if args.get("ref") else None,
+                commands=[str(c) for c in (args.get("commands") or [])],
+                github_token=github_token,
+                timeout_seconds=int(args["timeout_seconds"])
+                if args.get("timeout_seconds") is not None
+                else None,
+                actor_user_id=self.actor_user_id,
+            )
+        except SandboxError as exc:
+            return {"ok": False, "error": str(exc)}
+        return {
+            "ok": run.status == SandboxStatus.SUCCEEDED.value,
+            "run_id": str(run.id),
+            "status": run.status,
+            "exit_code": run.exit_code,
+            "stdout": run.stdout,
+            "stderr": run.stderr,
+            "truncated": run.truncated,
+        }
 
 
 __all__ = ["OrgToolExecutor"]

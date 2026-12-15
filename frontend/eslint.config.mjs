@@ -1,6 +1,14 @@
+import { createRequire } from "node:module";
+import path from "node:path";
 import { FlatCompat } from "@eslint/eslintrc";
 
-const compat = new FlatCompat({ baseDirectory: import.meta.dirname });
+const require = createRequire(import.meta.url);
+const eslintConfigNextDir = path.dirname(require.resolve("eslint-config-next/package.json"));
+
+const compat = new FlatCompat({
+  baseDirectory: import.meta.dirname,
+  resolvePluginsRelativeTo: eslintConfigNextDir,
+});
 
 const eslintConfig = [
   ...compat.extends("next/core-web-vitals", "next/typescript"),

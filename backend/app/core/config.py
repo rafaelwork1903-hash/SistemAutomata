@@ -86,6 +86,15 @@ class Settings(BaseSettings):
     # --- Execution mode ---
     agent_execution_mode: str = "inline"  # "inline" (tests/dev sin worker) | "worker" (ARQ)
 
+    # --- Ephemeral Docker Sandbox (Fase 2C) ---
+    sandbox_enabled: bool = False
+    sandbox_image: str = "python:3.12-slim"
+    sandbox_cpu_limit: str = "1.0"
+    sandbox_memory_limit: str = "512m"
+    sandbox_timeout_seconds: int = 120
+    sandbox_network: str = "none"
+    sandbox_max_output_bytes: int = 65536
+
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"

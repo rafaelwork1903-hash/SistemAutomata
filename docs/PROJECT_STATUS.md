@@ -3,8 +3,8 @@
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
 **Última actualización:** 2026-12-15  
-**Rama principal:** `main` (PR #6 de Fase 2A mergeado en `f17b0f3`; Fase 2B completada y auditada en `feat/fase-2b-oauth2`, lista para PR/merge)
-**Estado general:** **Fase 1, Fase 2A y Fase 2B completadas y auditadas.** Fase 2B está lista para push/PR/merge a `main` en `feat/fase-2b-oauth2`. **Siguiente tarea en cola para el agente programador:** **Fase 2C — Sandbox Docker Efímero para Agente Programador** (`feat/fase-2c-sandbox` creada desde `main` tras mergear Fase 2B).
+**Rama principal:** `main` (PR #6 de Fase 2A mergeado en `f17b0f3`; Fase 2B completada y auditada en `feat/fase-2b-oauth2`; Fase 2C implementada localmente, pendiente verificación Python/Docker/CI y rama `feat/fase-2c-sandbox` en repositorio Git)
+**Estado general:** **Fase 1, Fase 2A y Fase 2B completadas y auditadas.** **Fase 2C — Sandbox Docker Efímero para Agente Programador** implementada en código fuente y verificada en frontend/API preview; pendiente ejecución de `ruff`/`pytest`/RLS en entorno con Python `.venv`/PostgreSQL/Docker y creación de rama/PR `feat/fase-2c-sandbox` en GitHub.
 
 ---
 
@@ -19,7 +19,7 @@
 | **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | ✅ Completado (auditado y corregido) | 100% |
 | **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | ✅ Completado (PR #6 mergeado) | 100% |
 | **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ✅ Completado y auditado (`feat/fase-2b-oauth2`) | 100% |
-| **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | 🔜 En cola (especificado abajo) | 0% |
+| **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | 🛠️ Implementado (pendiente revisión + CI backend/Git) | 90% |
 | **Fase 3** | App móvil nativa/Expo opcional (FCM/APNs), SSO/SAML, facturación y OpenTelemetry | ⏳ Pendiente | 0% |
 
 ---
@@ -109,38 +109,38 @@
 > **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (especialmente `INC-002`, `INC-004`, `INC-005`, `INC-008`, `INC-009`, `INC-010`, `INC-011`, `INC-012`, `INC-013`, `INC-014`) y, para cualquier cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist** (incluido `tests/integration/test_fase2c_e2e.py`) ni escribir "Auditado" por cuenta propia (`INC-014`).
 
 ### Parte 1 — Configuración Docker, Modelo y Aislamiento
-- [ ] `docker-compose.yml` — Documentar/añadir red aislada opcional para sandboxes y variables de entorno necesarias para el worker/API.
-- [ ] `backend/app/core/config.py` y `.env.example` — Settings tipados para sandbox: `sandbox_enabled: bool = False`, `sandbox_image: str = "python:3.12-slim"`, `sandbox_cpu_limit: str = "1.0"`, `sandbox_memory_limit: str = "512m"`, `sandbox_timeout_seconds: int = 120`, `sandbox_network: str = "none"`, `sandbox_max_output_bytes: int = 65536`.
-- [ ] **[NEW]** `backend/app/db/models/sandbox.py` (o persistencia ligera `SandboxRun` con `OrgScopedMixin`, `TimestampMixin` + migración Alembic `0003_sandbox_runs.py` + `RLS_TABLES` en `backend/app/db/rls.py`) para auditar corridas, comandos, exit codes y logs por organización con aislamiento RLS real.
+- [x] `docker-compose.yml` — Documentar/añadir red aislada opcional (`sandbox_isolated` bridge internal) y variables de entorno `SANDBOX_*` para el worker/API.
+- [x] `backend/app/core/config.py` y `.env.example` — Settings tipados para sandbox: `sandbox_enabled: bool = False`, `sandbox_image: str = "python:3.12-slim"`, `sandbox_cpu_limit: str = "1.0"`, `sandbox_memory_limit: str = "512m"`, `sandbox_timeout_seconds: int = 120`, `sandbox_network: str = "none"`, `sandbox_max_output_bytes: int = 65536`.
+- [x] **[NEW]** `backend/app/db/models/sandbox.py` (`SandboxRun`, `SandboxStatus` con `OrgScopedMixin`, `TimestampMixin`, exportado en `backend/app/db/models/__init__.py` + migración Alembic `0003_sandbox_runs.py` + `"sandbox_runs"` en `RLS_TABLES` de `backend/app/db/rls.py`) para auditar corridas, comandos, exit codes y logs por organización con aislamiento RLS real.
 
 ### Parte 2 — Servicio Sandbox Seguro (`SandboxService`)
-- [ ] **[NEW]** `backend/app/services/sandbox_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+- [x] **[NEW]** `backend/app/services/sandbox_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
   - Abstracción de runner (`DockerSandboxRunner` usando CLI `docker run --rm --cpus ... --memory ... --pids-limit 128 --read-only --tmpfs /tmp:rw,noexec,nosuid --security-opt no-new-privileges --network ...` vía `asyncio.create_subprocess_exec` sin `shell=True`, inyectable para mocks en tests sin Docker daemon).
   - Validación estricta de `repo_url` (solo `https://` y protección anti-SSRF / anti-flags `--upload-pack` — nunca pasar argumentos sin `--`), truncado seguro de stdout/stderr (`sandbox_max_output_bytes`), limpieza garantizada en `finally` (`docker rm -f`), y enmascarado de tokens en logs/errores (nunca filtrar el token GitHub en stdout/stderr/DB).
   - `execute_in_sandbox(org_id, *, repo_url=None, ref=None, commands, github_token=None, timeout_seconds=None, actor_user_id=None) -> SandboxRun`: crea registro `SandboxRun`, ejecuta clonación shallow opcional + comandos secuenciales dentro del contenedor efímero, guarda `exit_code`, `stdout`, `stderr`, `status`, destruye el contenedor en `finally` y registra `record_audit(..., action="sandbox.executed", ...)`.
   - Si `sandbox_enabled` es `False` o Docker no está disponible, devolver error controlado (`503 Service Unavailable`) sin crashear el worker/API.
 
 ### Parte 3 — Integración con Herramientas IA y Motor DAG
-- [ ] `backend/app/ai/tool_registry.py` y `backend/app/ai/tool_executor.py` — Registrar herramienta `sandbox_run` con **`risk_level = RiskLevel.WRITE_CRITICAL`** (obligatoriamente sujeta a compuerta HITL) y conectarla en `OrgToolExecutor` usando `SandboxService` + token GitHub desencriptado con `extract_access_token`.
-- [ ] `backend/app/workflows/node_executors.py` — Añadir ejecutor de nodo `sandbox_exec` conectado al mismo `SandboxService` (respetando `org_id` y límites de timeout).
+- [x] `backend/app/ai/tool_registry.py` y `backend/app/ai/tool_executor.py` — Registrar herramienta `sandbox_run` con **`risk_level = RiskLevel.WRITE_CRITICAL`** (`requires_approval=True`) y conectarla en `OrgToolExecutor` usando `SandboxService` + token GitHub desencriptado con `extract_access_token`.
+- [x] `backend/app/workflows/node_executors.py` — Añadir ejecutor de nodo `sandbox_exec` conectado al mismo `SandboxService` (respetando `org_id` y límites de timeout).
 
 ### Parte 4 — Endpoints API v1 y Frontend
-- [ ] **[NEW]** `backend/app/api/v1/sandbox.py` (registrado en `backend/app/api/v1/router.py`):
+- [x] **[NEW]** `backend/app/api/v1/sandbox.py` (+ `backend/app/schemas/sandbox.py`, exportados en `schemas/__init__.py` y registrados en `backend/app/api/v1/router.py`):
   - `GET /api/v1/sandbox/runs` (`Depends(require_admin)`): lista corridas de sandbox de la org (paginadas, filtro explícito `org_id`).
-  - `POST /api/v1/sandbox/exec` (`Depends(require_admin)`, `status_code=202` o `200`): ejecuta comandos/clonación efímera vía `SandboxService` y devuelve `SandboxRun` sin exponer tokens.
+  - `POST /api/v1/sandbox/exec` (`Depends(require_admin)`, `status_code=200`): ejecuta comandos/clonación efímera vía `SandboxService` y devuelve `SandboxRunRead` sin exponer tokens.
   - `GET /api/v1/sandbox/runs/{run_id}` (`Depends(require_admin)`): detalle + logs truncados de una corrida de la org (`404` fuera de la org).
   - `DELETE /api/v1/sandbox/runs/{run_id}` (`Depends(require_admin)`, `status_code=204`): elimina registro / cancela contenedor si sigue activo y registra `record_audit`.
-- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/sandbox/page.tsx`:
+- [x] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/sandbox/page.tsx`:
   - Vista administrativa para consultar corridas de sandbox, inspeccionar `stdout`/`stderr`/`exit_code`, lanzar una ejecución de prueba y eliminar registros (manejar `403` limpiamente para no-admins y sin `window.location.href`).
 
 ### Parte 5 — Pruebas y Verificación Obligatoria
-- [ ] **[NEW]** `backend/tests/unit/test_fase2c_sandbox.py` — Tests unitarios: validación de `repo_url` (anti-SSRF / anti-flag injection), enmascarado de tokens en logs, timeout + cleanup garantizado, error `503` cuando `sandbox_enabled=False`, `sandbox_run` registrado como `WRITE_CRITICAL`, y ejecución del nodo DAG `sandbox_exec`.
-- [ ] **[NEW]** `backend/tests/integration/test_fase2c_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`/`204`), persistencia de `SandboxRun` + `AuditLog` (mockeando solo el runner Docker), verificación de que ningún token aparece en logs/DB, y aislamiento RLS estricto entre `tenant` y `second_tenant` (`404`).
-- [ ] Verificación obligatoria **0 errores / 0 warnings**:
-  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only`
-  - Frontend: `cd frontend && npm run typecheck && npm run lint && npm run build`
-- [ ] Documentación: marcar ítems `[x]` en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md` y `.env.example`, y registrar cualquier hallazgo en `docs/LESSONS_LEARNED.md`.
-- [ ] GitHub: commit Conventional Commits en `feat/fase-2c-sandbox`, `git push -u origin feat/fase-2c-sandbox` y abrir PR contra `main`.
+- [x] **[NEW]** `backend/tests/unit/test_fase2c_sandbox.py` — Tests unitarios: validación de `repo_url` (anti-SSRF / anti-flag injection), enmascarado de tokens en logs, timeout + cleanup garantizado, error `503` cuando `sandbox_enabled=False`, `sandbox_run` registrado como `WRITE_CRITICAL`, y ejecución del nodo DAG `sandbox_exec`.
+- [x] **[NEW]** `backend/tests/integration/test_fase2c_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`/`204`), persistencia de `SandboxRun` + `AuditLog` (mockeando solo el runner Docker), verificación de que ningún token aparece en logs/DB, y aislamiento RLS estricto entre `tenant` y `second_tenant` (`404`).
+- [~] Verificación obligatoria **0 errores / 0 warnings**:
+  - Backend: sintaxis Python verificada con `python3 -m py_compile` en los 15 archivos nuevos/modificados (`ALL_FASE2C_PY_SYNTAX_OK`); **pendiente** ejecutar `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` y suite E2E con PostgreSQL 16 (el contenedor actual no incluye `.venv`, `ruff`, `pytest`, Docker daemon ni PostgreSQL).
+  - Frontend: `cd frontend && npm run typecheck && npm run lint && NODE_ENV=production npm run build` → **0 errores y 0 warnings** (16/16 rutas); `npx --yes tsx --test frontend/src/lib/mock-backend.test.ts` → **5/5 passed**; verificación visual/interactiva en Chromium (`http://localhost:3000/settings/sandbox`) con **0 errores de consola**.
+- [x] Documentación: marcar ítems en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md` y `.env.example`, y registrar `INC-015` en `docs/LESSONS_LEARNED.md`.
+- [~] GitHub: **pendiente** crear rama `feat/fase-2c-sandbox` desde `main` actualizado (tras mergear Fase 2B), commit Conventional Commits, `git push -u origin feat/fase-2c-sandbox` y abrir PR contra `main` (el entorno actual del contenedor carece de directorio `.git`).
 
 ---
 
@@ -258,6 +258,21 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-15 — Implementación de Fase 2C: Sandbox Docker Efímero (`feat/fase-2c-sandbox` pendiente de Git)
+- **Contexto:** Implementación completa de las Partes 1–5 de Fase 2C según la especificación de `docs/PROJECT_STATUS.md` (sin omitir `test_fase2c_e2e.py`).
+- **Archivos creados/modificados:**
+  1. `docker-compose.yml`, `backend/app/core/config.py`, `.env.example`: Red aislada `sandbox_isolated` y settings tipados `sandbox_*` (`SANDBOX_ENABLED`, `SANDBOX_IMAGE`, `SANDBOX_CPU_LIMIT`, `SANDBOX_MEMORY_LIMIT`, `SANDBOX_TIMEOUT_SECONDS`, `SANDBOX_NETWORK`, `SANDBOX_MAX_OUTPUT_BYTES`).
+  2. `backend/app/db/models/sandbox.py`, `backend/app/db/models/__init__.py`, `backend/app/db/rls.py`, `backend/alembic/versions/0003_sandbox_runs.py`: Modelo `SandboxRun` (`SandboxStatus`), inclusión en `RLS_TABLES` y migración idempotente `0003` con `FORCE ROW LEVEL SECURITY`.
+  3. `backend/app/services/sandbox_service.py` y `backend/app/services/__init__.py`: `DockerSandboxRunner` endurecido (`--rm --cpus --memory --pids-limit 128 --read-only --tmpfs /tmp:rw,noexec,nosuid --security-opt no-new-privileges --network`, limpieza en `finally` vía `docker rm -f`), validación anti-SSRF / anti-flag injection de `repo_url` (`https://` únicamente, sin credenciales embebidas ni hosts privados/locales), enmascarado de tokens, truncado seguro, `SandboxService.execute_in_sandbox` + auditoría `sandbox.executed` y error `503` controlado cuando está deshabilitado o falta Docker.
+  4. `backend/app/ai/tool_registry.py`, `backend/app/ai/tool_executor.py`, `backend/app/workflows/node_executors.py`: Herramienta `sandbox_run` registrada como `RiskLevel.WRITE_CRITICAL` (`requires_approval=True`) con resolución de token GitHub vía `extract_access_token`, y nodo DAG `sandbox_exec`.
+  5. `backend/app/schemas/sandbox.py`, `backend/app/schemas/__init__.py`, `backend/app/api/v1/sandbox.py`, `backend/app/api/v1/router.py`: Endpoints admin (`Depends(require_admin)`) `GET /api/v1/sandbox/runs`, `POST /api/v1/sandbox/exec`, `GET /api/v1/sandbox/runs/{run_id}`, `DELETE /api/v1/sandbox/runs/{run_id}`.
+  6. `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, `frontend/src/app/(operativo)/settings/sandbox/page.tsx`, `frontend/src/lib/mock-backend.ts`, `frontend/eslint.config.mjs`, `frontend/next.config.ts`: Vista `/settings/sandbox` con formulario de ejecución, inspector `stdout`/`stderr`/`exit_code`, filtros por estado, borrado inline con confirmación y compatibilidad de ESLint/preview en Next.js 15.
+  7. `backend/tests/unit/test_fase2c_sandbox.py`, `backend/tests/integration/test_fase2c_e2e.py`, `frontend/src/lib/mock-backend.test.ts`: Tests unitarios y E2E/RLS para Fase 2C.
+- **Verificación ejecutada en este entorno:**
+  - Frontend: `npm run typecheck && npm run lint && NODE_ENV=production npm run build` (**0 errores, 0 warnings**, 16/16 rutas); `npx --yes tsx --test frontend/src/lib/mock-backend.test.ts` (**5/5 passed**); prueba interactiva en Chromium (`http://localhost:3000/settings/sandbox`) verificando login, ejecución de prueba, inspector y eliminación inline con **0 errores de consola**.
+  - Backend: `python3 -m py_compile` en los 15 archivos Python nuevos/modificados (`ALL_FASE2C_PY_SYNTAX_OK`). **No ejecutado en este contenedor:** `ruff`, `pytest`, migración Alembic ni tests E2E contra PostgreSQL 16 por ausencia de `.venv`, Docker y Git en el entorno.
+- **Siguiente paso recomendado:** En un entorno con `.venv`, PostgreSQL 16 y repositorio Git: crear `feat/fase-2c-sandbox` desde `main` actualizado (tras mergear Fase 2B), ejecutar `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` + suite E2E en CI, y abrir PR contra `main`.
 
 ### 2026-12-15 — Auditoría y Corrección de Fase 2B (`feat/fase-2b-oauth2`, Antigravity)
 - **Contexto:** Revisión línea por línea del commit `a25486f` de Fase 2B y sincronización con `main` (`f17b0f3`, que incluía el fix de CI `92b599a` de Fase 2A).

@@ -1,0 +1,1555 @@
+// In-memory Node.js backend store & router mirroring SistemAutomata /api/v1/* contracts.
+// Allows the Next.js frontend to boot and operate end-to-end inside AI Studio's Node.js runtime
+// without requiring an external Python FastAPI, PostgreSQL, or Redis instance.
+
+import crypto from "node:crypto";
+import type {
+  AgentRun,
+  Approval,
+  Integration,
+  LLMProfile,
+  MembershipDetailed,
+  NotificationRead,
+  OAuthProvider,
+  OrganizationRead,
+  Provider,
+  Role,
+  SandboxRun,
+  SandboxStatus,
+  Task,
+  TaskPriority,
+  TaskStatus,
+  TokenPair,
+  ToolSpec,
+  UserRead,
+  Workflow,
+  WorkflowDefinition,
+  WorkflowRun,
+  WorkflowRunStep,
+  WorkflowTemplate,
+} from "./types";
+
+interface StoredUser extends UserRead {
+  password: string;
+}
+
+interface SessionRecord {
+  accessToken: string;
+  refreshToken: string;
+  userId: string;
+  orgId: string;
+}
+
+interface StoredTemplate {
+  key: string;
+  name: string;
+  description: string;
+  trigger_type: Workflow["trigger_type"];
+  definition: WorkflowDefinition;
+}
+
+export interface ApiDispatchRequest {
+  method: string;
+  pathSegments: string[];
+  query: URLSearchParams;
+  headers: Record<string, string | undefined>;
+  body?: unknown;
+}
+
+export interface ApiDispatchResponse {
+  status: number;
+  body?: unknown;
+}
+
+export type RealtimeListener = (event: { orgId: string; type: string; payload: Record<string, unknown> }) => void;
+
+export interface MockBackendStore {
+  users: Map<string, StoredUser>;
+  organizations: Map<string, OrganizationRead>;
+  memberships: Map<string, MembershipDetailed>;
+  sessionsByAccess: Map<string, SessionRecord>;
+  sessionsByRefresh: Map<string, SessionRecord>;
+  tasks: Map<string, Task>;
+  workflows: Map<string, Workflow>;
+  workflowRuns: Map<string, WorkflowRun>;
+  agentRuns: Map<string, AgentRun>;
+  approvals: Map<string, Approval>;
+  notifications: Map<string, NotificationRead>;
+  integrations: Map<string, Integration>;
+  sandboxRuns: Map<string, SandboxRun>;
+  pushSubscriptions: Map<string, { id: string; userId: string; endpoint: string }>;
+  listeners: Set<RealtimeListener>;
+}
+
+const LLM_PROFILES: LLMProfile[] = [
+  { name: "gemini-flash", provider: "gemini", model: "gemini-2.0-flash", temperature: 0.2, max_output_tokens: 2048, supports_tools: true, supports_json_mode: true },
+  { name: "gemini-pro", provider: "gemini", model: "gemini-2.0-pro", temperature: 0.1, max_output_tokens: 2048, supports_tools: true, supports_json_mode: true },
+  { name: "gpt-4o-mini", provider: "openai", model: "gpt-4o-mini", temperature: 0.2, max_output_tokens: 2048, supports_tools: true, supports_json_mode: true },
+  { name: "gpt-4o", provider: "openai", model: "gpt-4o", temperature: 0.1, max_output_tokens: 2048, supports_tools: true, supports_json_mode: true },
+  { name: "claude-haiku", provider: "anthropic", model: "claude-3-5-haiku-latest", temperature: 0.2, max_output_tokens: 4096, supports_tools: true, supports_json_mode: true },
+  { name: "claude-sonnet", provider: "anthropic", model: "claude-3-5-sonnet-latest", temperature: 0.1, max_output_tokens: 4096, supports_tools: true, supports_json_mode: true },
+  { name: "ollama-llama3", provider: "ollama", model: "llama3.1:8b", temperature: 0.2, max_output_tokens: 2048, supports_tools: false, supports_json_mode: true },
+];
+
+const TOOL_SPECS: ToolSpec[] = [
+  { name: "linear.list_issues", description: "Lista issues de Linear por equipo", parameters: { team_key: "string" }, requires_approval: false, risk_level: "READ" },
+  { name: "github.create_draft_pr", description: "Crea una rama y Draft PR en GitHub", parameters: { repo: "string", title: "string" }, requires_approval: true, risk_level: "WRITE_CRITICAL" },
+  { name: "odoo.update_record", description: "Actualiza un registro en Odoo ERP", parameters: { model: "string", id: "number" }, requires_approval: true, risk_level: "WRITE_CRITICAL" },
+  { name: "slack.post_message", description: "Publica un mensaje en un canal de Slack", parameters: { channel: "string", text: "string" }, requires_approval: true, risk_level: "WRITE_CRITICAL" },
+  { name: "sandbox_run", description: "Clona un repositorio HTTPS opcional y ejecuta pruebas/linters en un contenedor Docker efímero.", parameters: { commands: "array", repo_url: "string", ref: "string" }, requires_approval: true, risk_level: "WRITE_CRITICAL" },
+];
+
+const WORKFLOW_TEMPLATES: StoredTemplate[] = [
+  {
+    key: "incident_to_linear",
+    name: "Alerta → Linear + Slack",
+    description: "Clasifica una alerta entrante y crea issue en Linear solo si es crítica, notificando a Slack.",
+    trigger_type: "webhook",
+    definition: {
+      nodes: [
+        { id: "trigger", type: "webhook_trigger", label: "Alerta entrante", config: {}, position: { x: 0, y: 0 } },
+        { id: "severity_check", type: "condition", label: "¿Es crítica?", config: { left: "{{input.severity}}", operator: "eq", right: "critical" }, position: { x: 200, y: 0 } },
+        { id: "create_issue", type: "linear_action", label: "Crear issue en Linear", config: { action: "create_issue", title: "Alerta: {{input.title}}" }, position: { x: 400, y: -80 } },
+        { id: "slack_warn", type: "slack_message", label: "Avisar a #ops", config: { channel: "#ops", text: "Alerta crítica: {{input.title}}" }, position: { x: 400, y: 100 } },
+        { id: "register_task", type: "create_task", label: "Registrar tarea de seguimiento", config: { title: "Seguimiento de alerta", priority: "high" }, position: { x: 620, y: -80 } },
+      ],
+      edges: [
+        { source: "trigger", target: "severity_check" },
+        { source: "severity_check", target: "create_issue", branch: "true" },
+        { source: "severity_check", target: "slack_warn", branch: "true" },
+        { source: "create_issue", target: "register_task" },
+      ],
+    },
+  },
+  {
+    key: "daily_standup_notify",
+    name: "Recordatorio diario de standup",
+    description: "Notificación multicanal (in-app + Slack) para el standup diario.",
+    trigger_type: "schedule",
+    definition: {
+      nodes: [
+        { id: "trigger", type: "schedule_trigger", label: "Lun-Vie 08:45", config: { cron: "45 8 * * 1-5" }, position: { x: 0, y: 0 } },
+        { id: "notify", type: "notify_user", label: "Avisar al equipo", config: { title: "Standup en 15 minutos", channels: ["in_app", "slack"] }, position: { x: 220, y: 0 } },
+      ],
+      edges: [{ source: "trigger", target: "notify" }],
+    },
+  },
+  {
+    key: "webhook_to_slack",
+    name: "Webhook → Slack",
+    description: "Reenvía cualquier webhook entrante formateado a un canal de Slack.",
+    trigger_type: "webhook",
+    definition: {
+      nodes: [
+        { id: "trigger", type: "webhook_trigger", label: "Webhook", config: {}, position: { x: 0, y: 0 } },
+        { id: "format", type: "transform", label: "Formatear mensaje", config: { template: { text: "Nuevo evento recibido" } }, position: { x: 220, y: 0 } },
+        { id: "send", type: "slack_message", label: "Publicar en Slack", config: { channel: "#general" }, position: { x: 440, y: 0 } },
+      ],
+      edges: [
+        { source: "trigger", target: "format" },
+        { source: "format", target: "send" },
+      ],
+    },
+  },
+  {
+    key: "pr_review_agent",
+    name: "PR abierto → tarea + agente revisor",
+    description: "Crea una tarea de revisión y lanza un agente IA (requiere etiqueta autorizada en Linear).",
+    trigger_type: "webhook",
+    definition: {
+      nodes: [
+        { id: "trigger", type: "webhook_trigger", label: "GitHub webhook", config: {}, position: { x: 0, y: 0 } },
+        { id: "create_task", type: "create_task", label: "Tarea de revisión", config: { title: "Revisar PR", priority: "medium" }, position: { x: 220, y: 0 } },
+        { id: "agent", type: "agent_task", label: "Agente revisor", config: { profile: "gpt-4o-mini", goal: "Analiza el PR y resume riesgos." }, position: { x: 440, y: 0 } },
+      ],
+      edges: [
+        { source: "trigger", target: "create_task" },
+        { source: "create_task", target: "agent" },
+      ],
+    },
+  },
+];
+
+const OAUTH_PROVIDERS: OAuthProvider[] = [
+  { provider: "github", authorize_url: "https://github.com/login/oauth/authorize", default_scopes: ["repo", "read:user"], supports_refresh: false, configured: false },
+  { provider: "linear", authorize_url: "https://linear.app/oauth/authorize", default_scopes: ["read", "write"], supports_refresh: true, configured: false },
+  { provider: "slack", authorize_url: "https://slack.com/oauth/v2/authorize", default_scopes: ["chat:write", "channels:read"], supports_refresh: true, configured: false },
+  { provider: "gmail", authorize_url: "https://accounts.google.com/o/oauth2/v2/auth", default_scopes: ["https://www.googleapis.com/auth/gmail.send"], supports_refresh: true, configured: false },
+];
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function makeId(): string {
+  return crypto.randomUUID();
+}
+
+function slugify(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "org"
+  );
+}
+
+function maskSecret(secret?: string): string {
+  if (!secret) return "—";
+  if (secret.length <= 4) return "****";
+  return `****${secret.slice(-4)}`;
+}
+
+function normalizeRole(role?: string): Role {
+  const upper = (role ?? "MEMBER").toUpperCase();
+  if (upper === "OWNER" || upper === "ADMIN" || upper === "MEMBER" || upper === "VIEWER") {
+    return upper;
+  }
+  return "MEMBER";
+}
+
+function emitRealtime(store: MockBackendStore, orgId: string, type: string, payload: Record<string, unknown>) {
+  for (const listener of store.listeners) {
+    try {
+      listener({ orgId, type, payload });
+    } catch {
+      // Ignore broken listener
+    }
+  }
+}
+
+function createSession(store: MockBackendStore, userId: string, orgId: string): TokenPair {
+  const accessToken = `sa_acc_${crypto.randomBytes(24).toString("hex")}`;
+  const refreshToken = `sa_ref_${crypto.randomBytes(24).toString("hex")}`;
+  const session: SessionRecord = { accessToken, refreshToken, userId, orgId };
+  store.sessionsByAccess.set(accessToken, session);
+  store.sessionsByRefresh.set(refreshToken, session);
+  return {
+    access_token: accessToken,
+    refresh_token: refreshToken,
+    token_type: "bearer",
+    expires_in: 3600,
+  };
+}
+
+function seedDemoData(store: MockBackendStore) {
+  const ts = nowIso();
+  const userId = "user-demo-owner";
+  const orgId = "org-demo-main";
+
+  store.users.set(userId, {
+    id: userId,
+    email: "admin@sistemautomata.com",
+    password: "password123",
+    full_name: "Ana Operadora",
+    is_active: true,
+    created_at: ts,
+  });
+
+  store.organizations.set(orgId, {
+    id: orgId,
+    name: "SistemAutomata Ops",
+    slug: "sistemautomata-ops",
+    plan: "pro",
+    is_active: true,
+    settings: { linear_ai_label: "ai-agent", default_profile: "gemini-flash" },
+    created_at: ts,
+  });
+
+  const membershipId = "mem-demo-owner";
+  store.memberships.set(membershipId, {
+    id: membershipId,
+    org_id: orgId,
+    user_id: userId,
+    role: "OWNER",
+    is_default: true,
+    user_email: "admin@sistemautomata.com",
+    user_full_name: "Ana Operadora",
+    created_at: ts,
+  });
+
+  const task1Id = "task-demo-1";
+  const task2Id = "task-demo-2";
+  const task3Id = "task-demo-3";
+
+  store.tasks.set(task1Id, {
+    id: task1Id,
+    org_id: orgId,
+    title: "Conciliar facturas pendientes en Odoo",
+    description: "Revisar lote mensual y proponer asientos contables bajo aprobación HITL.",
+    status: "in_progress",
+    priority: "high",
+    assignee_type: "agent",
+    assignee_user_id: null,
+    created_by: userId,
+    linear_issue_id: "OPS-142",
+    linear_team_key: "OPS",
+    agent_label_authorized: true,
+    metadata: { linear_label: "ai-agent" },
+    due_at: null,
+    completed_at: null,
+    created_at: ts,
+    updated_at: ts,
+  });
+
+  store.tasks.set(task2Id, {
+    id: task2Id,
+    org_id: orgId,
+    title: "Auditar alertas de webhooks DLQ",
+    description: "Confirmar reintentos exitosos del último despliegue.",
+    status: "todo",
+    priority: "medium",
+    assignee_type: "human",
+    assignee_user_id: userId,
+    created_by: userId,
+    linear_issue_id: "OPS-145",
+    linear_team_key: "OPS",
+    agent_label_authorized: false,
+    metadata: {},
+    due_at: null,
+    completed_at: null,
+    created_at: ts,
+    updated_at: ts,
+  });
+
+  store.tasks.set(task3Id, {
+    id: task3Id,
+    org_id: orgId,
+    title: "Resumen ejecutivo semanal de incidentes",
+    description: "Compilación automática enviada a #ops y correo de dirección.",
+    status: "done",
+    priority: "low",
+    assignee_type: "agent",
+    assignee_user_id: null,
+    created_by: userId,
+    linear_issue_id: "OPS-139",
+    linear_team_key: "OPS",
+    agent_label_authorized: true,
+    metadata: { linear_label: "ai-agent" },
+    due_at: null,
+    completed_at: ts,
+    created_at: ts,
+    updated_at: ts,
+  });
+
+  const run1Id = "run-demo-1";
+  store.agentRuns.set(run1Id, {
+    id: run1Id,
+    org_id: orgId,
+    task_id: task1Id,
+    status: "waiting_approval",
+    provider: "gemini",
+    model: "gemini-2.0-flash",
+    system_prompt: null,
+    goal: "Conciliar facturas pendientes en Odoo y preparar actualización",
+    plan: { steps: ["Consultar facturas abiertas", "Validar totales", "Solicitar aprobación HITL para escritura en Odoo"] },
+    output: { summary: "Se detectaron 3 facturas listas para conciliar. Esperando aprobación humana antes de escribir en Odoo." },
+    error: null,
+    token_usage: { input_tokens: 1420, output_tokens: 380 },
+    linear_issue_id: "OPS-142",
+    started_at: ts,
+    finished_at: null,
+    created_at: ts,
+    steps: [
+      {
+        id: "step-demo-1",
+        seq: 1,
+        kind: "thought",
+        name: "Planificación inicial",
+        input: { goal: "Conciliar facturas pendientes en Odoo" },
+        output: { plan: "Verificar etiqueta ai-agent en Linear y consultar facturas abiertas." },
+        status: "succeeded",
+      },
+      {
+        id: "step-demo-2",
+        seq: 2,
+        kind: "tool_call",
+        name: "odoo.update_record",
+        input: { model: "account.move", count: 3, risk_level: "WRITE_CRITICAL" },
+        output: { state: "paused_for_hitl" },
+        status: "waiting_approval",
+      },
+    ],
+  });
+
+  const approval1Id = "appr-demo-1";
+  store.approvals.set(approval1Id, {
+    id: approval1Id,
+    org_id: orgId,
+    task_id: task1Id,
+    agent_run_id: run1Id,
+    requested_by: userId,
+    title: "WRITE_CRITICAL: Actualizar 3 facturas en Odoo (OPS-142)",
+    description: "El agente solicita autorización para aplicar asientos de conciliación en account.move.",
+    payload: { tool: "odoo.update_record", risk_level: "WRITE_CRITICAL", records: 3 },
+    status: "pending",
+    decided_by: null,
+    decision_note: null,
+    requested_at: ts,
+    decided_at: null,
+    expires_at: null,
+    created_at: ts,
+  });
+
+  const notif1Id = "notif-demo-1";
+  store.notifications.set(notif1Id, {
+    id: notif1Id,
+    org_id: orgId,
+    user_id: userId,
+    channel: "in_app",
+    category: "approval",
+    title: "Aprobación HITL requerida en OPS-142",
+    body: "Un agente IA pausó la escritura en Odoo a la espera de tu decisión.",
+    data: { approval_id: approval1Id, agent_run_id: run1Id },
+    source_task_id: task1Id,
+    delivery_status: "delivered",
+    sent_at: ts,
+    read_at: null,
+    created_at: ts,
+  });
+
+  const wfTemplate = WORKFLOW_TEMPLATES[0];
+  const wf1Id = "wf-demo-1";
+  store.workflows.set(wf1Id, {
+    id: wf1Id,
+    org_id: orgId,
+    name: wfTemplate.name,
+    description: wfTemplate.description,
+    definition: structuredClone(wfTemplate.definition),
+    trigger_type: wfTemplate.trigger_type,
+    is_active: true,
+    version: 1,
+    created_by: userId,
+    created_at: ts,
+    updated_at: ts,
+  });
+
+  const int1Id = "int-demo-1";
+  store.integrations.set(int1Id, {
+    id: int1Id,
+    org_id: orgId,
+    provider: "linear",
+    name: "Linear Operaciones",
+    config: { team: "OPS", ai_label: "ai-agent" },
+    status: "connected",
+    last_error: null,
+    last_checked_at: ts,
+    created_at: ts,
+    secret_masked: "****9f2a",
+  });
+
+  const sbx1Id = "sbx-demo-1";
+  store.sandboxRuns.set(sbx1Id, {
+    id: sbx1Id,
+    org_id: orgId,
+    requested_by: userId,
+    task_id: task1Id,
+    agent_run_id: run1Id,
+    image: "python:3.12-slim",
+    repo_url: "https://github.com/sistemautomata/demo-repo.git",
+    ref: "main",
+    commands: ["ruff check .", "pytest -q"],
+    status: "succeeded",
+    exit_code: 0,
+    stdout: "All checks passed!\n14 passed in 0.82s",
+    stderr: "",
+    truncated: false,
+    timeout_seconds: 120,
+    duration_ms: 940,
+    started_at: ts,
+    finished_at: ts,
+    created_at: ts,
+    updated_at: ts,
+  });
+}
+
+export function createMockBackendStore(): MockBackendStore {
+  const store: MockBackendStore = {
+    users: new Map(),
+    organizations: new Map(),
+    memberships: new Map(),
+    sessionsByAccess: new Map(),
+    sessionsByRefresh: new Map(),
+    tasks: new Map(),
+    workflows: new Map(),
+    workflowRuns: new Map(),
+    agentRuns: new Map(),
+    approvals: new Map(),
+    notifications: new Map(),
+    integrations: new Map(),
+    sandboxRuns: new Map(),
+    pushSubscriptions: new Map(),
+    listeners: new Set(),
+  };
+  seedDemoData(store);
+  return store;
+}
+
+const globalStoreRef = globalThis as typeof globalThis & {
+  __sistemAutomataMockStore?: MockBackendStore;
+};
+
+export function getMockBackendStore(): MockBackendStore {
+  if (!globalStoreRef.__sistemAutomataMockStore) {
+    globalStoreRef.__sistemAutomataMockStore = createMockBackendStore();
+  }
+  return globalStoreRef.__sistemAutomataMockStore;
+}
+
+export function authenticateBearer(
+  store: MockBackendStore,
+  authHeader?: string,
+): SessionRecord | null {
+  if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
+  const token = authHeader.slice(7).trim();
+  return store.sessionsByAccess.get(token) ?? null;
+}
+
+function userPublic(u: StoredUser): UserRead {
+  return {
+    id: u.id,
+    email: u.email,
+    full_name: u.full_name,
+    is_active: u.is_active,
+    created_at: u.created_at,
+  };
+}
+
+function getUserOrganizations(store: MockBackendStore, userId: string): OrganizationRead[] {
+  const orgIds = new Set<string>();
+  for (const m of store.memberships.values()) {
+    if (m.user_id === userId) orgIds.add(m.org_id);
+  }
+  const result: OrganizationRead[] = [];
+  for (const orgId of orgIds) {
+    const org = store.organizations.get(orgId);
+    if (org) result.push(org);
+  }
+  return result;
+}
+
+function requireSession(
+  store: MockBackendStore,
+  headers: Record<string, string | undefined>,
+): { session: SessionRecord } | { error: ApiDispatchResponse } {
+  const auth = headers["authorization"] ?? headers["Authorization"];
+  const session = authenticateBearer(store, auth);
+  if (!session) {
+    return { error: { status: 401, body: { detail: "No autenticado" } } };
+  }
+  return { session };
+}
+
+function asObj(val: unknown): Record<string, unknown> {
+  if (typeof val === "object" && val !== null && !Array.isArray(val)) {
+    return val as Record<string, unknown>;
+  }
+  return {};
+}
+
+export function dispatchApiRequest(
+  store: MockBackendStore,
+  req: ApiDispatchRequest,
+): ApiDispatchResponse {
+  const method = req.method.toUpperCase();
+  const seg = req.pathSegments;
+  const body = asObj(req.body);
+  const resource = seg[0] ?? "";
+
+  // ---------------- AUTH ----------------
+  if (resource === "auth") {
+    const action = seg[1] ?? "";
+
+    if (method === "POST" && action === "register") {
+      const email = String(body.email ?? "").trim().toLowerCase();
+      const password = String(body.password ?? "");
+      const fullName = String(body.full_name ?? "").trim() || email.split("@")[0] || "Usuario";
+      const orgName = String(body.org_name ?? "").trim();
+
+      if (!email || !password || !orgName) {
+        return { status: 422, body: { detail: "Correo, contraseña y nombre de organización son obligatorios." } };
+      }
+      if (password.length < 8) {
+        return { status: 422, body: { detail: "La contraseña debe tener al menos 8 caracteres." } };
+      }
+      for (const existing of store.users.values()) {
+        if (existing.email.toLowerCase() === email) {
+          return { status: 409, body: { detail: "Ya existe un usuario con ese correo electrónico." } };
+        }
+      }
+
+      const ts = nowIso();
+      const userId = makeId();
+      const orgId = makeId();
+      store.users.set(userId, {
+        id: userId,
+        email,
+        password,
+        full_name: fullName,
+        is_active: true,
+        created_at: ts,
+      });
+      store.organizations.set(orgId, {
+        id: orgId,
+        name: orgName,
+        slug: `${slugify(orgName)}-${orgId.slice(0, 6)}`,
+        plan: "free",
+        is_active: true,
+        settings: { linear_ai_label: "ai-agent" },
+        created_at: ts,
+      });
+      const memId = makeId();
+      store.memberships.set(memId, {
+        id: memId,
+        org_id: orgId,
+        user_id: userId,
+        role: "OWNER",
+        is_default: true,
+        user_email: email,
+        user_full_name: fullName,
+        created_at: ts,
+      });
+      // Welcome notification so the new organization has immediate activity
+      const welcomeId = makeId();
+      store.notifications.set(welcomeId, {
+        id: welcomeId,
+        org_id: orgId,
+        user_id: userId,
+        channel: "in_app",
+        category: "system",
+        title: `Bienvenido a ${orgName}`,
+        body: "Tu espacio operativo está listo. Crea tareas, conecta servicios o diseña tu primer flujo.",
+        data: {},
+        source_task_id: null,
+        delivery_status: "delivered",
+        sent_at: ts,
+        read_at: null,
+        created_at: ts,
+      });
+
+      const tokens = createSession(store, userId, orgId);
+      return { status: 201, body: tokens };
+    }
+
+    if (method === "POST" && action === "login") {
+      const email = String(body.email ?? "").trim().toLowerCase();
+      const password = String(body.password ?? "");
+      let found: StoredUser | undefined;
+      for (const u of store.users.values()) {
+        if (u.email.toLowerCase() === email) {
+          found = u;
+          break;
+        }
+      }
+      if (!found || found.password !== password) {
+        return { status: 401, body: { detail: "Credenciales inválidas. Usa admin@sistemautomata.com / password123 o crea una organización." } };
+      }
+      const orgs = getUserOrganizations(store, found.id);
+      if (orgs.length === 0) {
+        return { status: 403, body: { detail: "El usuario no pertenece a ninguna organización." } };
+      }
+      const tokens = createSession(store, found.id, orgs[0].id);
+      return { status: 200, body: tokens };
+    }
+
+    if (method === "POST" && action === "refresh") {
+      const refToken = String(body.refresh_token ?? "");
+      const oldSession = store.sessionsByRefresh.get(refToken);
+      if (!oldSession) {
+        return { status: 401, body: { detail: "Token de actualización inválido." } };
+      }
+      store.sessionsByAccess.delete(oldSession.accessToken);
+      store.sessionsByRefresh.delete(oldSession.refreshToken);
+      const tokens = createSession(store, oldSession.userId, oldSession.orgId);
+      return { status: 200, body: tokens };
+    }
+
+    const authCheck = requireSession(store, req.headers);
+    if ("error" in authCheck) return authCheck.error;
+    const { session } = authCheck;
+    const user = store.users.get(session.userId);
+    if (!user) return { status: 401, body: { detail: "Usuario no encontrado." } };
+
+    if (action === "me" && seg.length === 2) {
+      if (method === "GET") return { status: 200, body: userPublic(user) };
+      if (method === "PATCH") {
+        const fullName = String(body.full_name ?? "").trim();
+        if (!fullName) return { status: 422, body: { detail: "El nombre completo no puede estar vacío." } };
+        user.full_name = fullName;
+        for (const m of store.memberships.values()) {
+          if (m.user_id === user.id) m.user_full_name = fullName;
+        }
+        return { status: 200, body: userPublic(user) };
+      }
+    }
+
+    if (action === "me" && seg[2] === "orgs" && method === "GET") {
+      return { status: 200, body: getUserOrganizations(store, user.id) };
+    }
+
+    if (action === "me" && seg[2] === "select-org" && method === "POST") {
+      const orgId = req.query.get("org_id") ?? "";
+      const orgs = getUserOrganizations(store, user.id);
+      if (!orgs.some((o) => o.id === orgId)) {
+        return { status: 403, body: { detail: "No perteneces a esa organización." } };
+      }
+      const tokens = createSession(store, user.id, orgId);
+      return { status: 200, body: tokens };
+    }
+
+    return { status: 404, body: { detail: "Ruta de autenticación no encontrada." } };
+  }
+
+  // All remaining routes require an authenticated session
+  const authCheck = requireSession(store, req.headers);
+  if ("error" in authCheck) return authCheck.error;
+  const { session } = authCheck;
+  const orgId = session.orgId;
+
+  // ---------------- ORGANIZATIONS ----------------
+  if (resource === "orgs") {
+    if (seg.length === 1 && method === "POST") {
+      const name = String(body.name ?? "").trim();
+      if (!name) return { status: 422, body: { detail: "El nombre de la organización es obligatorio." } };
+      const ts = nowIso();
+      const newOrgId = makeId();
+      const org: OrganizationRead = {
+        id: newOrgId,
+        name,
+        slug: String(body.slug ?? "").trim() || `${slugify(name)}-${newOrgId.slice(0, 6)}`,
+        plan: String(body.plan ?? "free"),
+        is_active: true,
+        settings: {},
+        created_at: ts,
+      };
+      store.organizations.set(newOrgId, org);
+      const user = store.users.get(session.userId);
+      const memId = makeId();
+      store.memberships.set(memId, {
+        id: memId,
+        org_id: newOrgId,
+        user_id: session.userId,
+        role: "OWNER",
+        is_default: false,
+        user_email: user?.email ?? null,
+        user_full_name: user?.full_name ?? null,
+        created_at: ts,
+      });
+      return { status: 201, body: org };
+    }
+
+    if (seg[1] === "current") {
+      const org = store.organizations.get(orgId);
+      if (!org) return { status: 404, body: { detail: "Organización no encontrada." } };
+      if (method === "GET") return { status: 200, body: org };
+      if (method === "PATCH") {
+        if (typeof body.name === "string" && body.name.trim()) org.name = body.name.trim();
+        if (typeof body.plan === "string" && body.plan.trim()) org.plan = body.plan.trim();
+        if (typeof body.is_active === "boolean") org.is_active = body.is_active;
+        if (typeof body.settings === "object" && body.settings !== null && !Array.isArray(body.settings)) {
+          org.settings = { ...org.settings, ...(body.settings as Record<string, unknown>) };
+        }
+        return { status: 200, body: org };
+      }
+    }
+
+    if (seg[1] === "members") {
+      if (seg.length === 2 && method === "GET") {
+        const list = [...store.memberships.values()].filter((m) => m.org_id === orgId);
+        return { status: 200, body: list };
+      }
+      if (seg.length === 2 && method === "POST") {
+        const email = String(body.email ?? "").trim().toLowerCase();
+        if (!email) return { status: 422, body: { detail: "El correo electrónico es obligatorio." } };
+        const role = normalizeRole(typeof body.role === "string" ? body.role : "MEMBER");
+        let memberUser = [...store.users.values()].find((u) => u.email.toLowerCase() === email);
+        const ts = nowIso();
+        if (!memberUser) {
+          memberUser = {
+            id: makeId(),
+            email,
+            password: "password123",
+            full_name: email.split("@")[0] || "Miembro",
+            is_active: true,
+            created_at: ts,
+          };
+          store.users.set(memberUser.id, memberUser);
+        }
+        const existing = [...store.memberships.values()].find(
+          (m) => m.org_id === orgId && m.user_id === memberUser!.id,
+        );
+        if (existing) {
+          return { status: 409, body: { detail: "El usuario ya es miembro de esta organización." } };
+        }
+        const mem: MembershipDetailed = {
+          id: makeId(),
+          org_id: orgId,
+          user_id: memberUser.id,
+          role,
+          is_default: false,
+          user_email: memberUser.email,
+          user_full_name: memberUser.full_name,
+          created_at: ts,
+        };
+        store.memberships.set(mem.id, mem);
+        return { status: 201, body: mem };
+      }
+      if (seg.length === 3) {
+        const mem = store.memberships.get(seg[2]);
+        if (!mem || mem.org_id !== orgId) {
+          return { status: 404, body: { detail: "Membresía no encontrada." } };
+        }
+        if (method === "PATCH") {
+          mem.role = normalizeRole(typeof body.role === "string" ? body.role : mem.role);
+          return { status: 200, body: mem };
+        }
+        if (method === "DELETE") {
+          store.memberships.delete(mem.id);
+          return { status: 204 };
+        }
+      }
+    }
+
+    return { status: 404, body: { detail: "Ruta de organización no encontrada." } };
+  }
+
+  // ---------------- TASKS ----------------
+  if (resource === "tasks") {
+    if (seg.length === 1 && method === "GET") {
+      const statusFilter = req.query.get("status");
+      const limit = Math.max(1, Number(req.query.get("limit") ?? "50") || 50);
+      let items = [...store.tasks.values()]
+        .filter((t) => t.org_id === orgId)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      if (statusFilter) items = items.filter((t) => t.status === statusFilter);
+      return { status: 200, body: { items: items.slice(0, limit), total: items.length } };
+    }
+
+    if (seg.length === 1 && method === "POST") {
+      const title = String(body.title ?? "").trim();
+      if (!title) return { status: 422, body: { detail: "El título es obligatorio." } };
+      const ts = nowIso();
+      const task: Task = {
+        id: makeId(),
+        org_id: orgId,
+        title,
+        description: typeof body.description === "string" && body.description.trim() ? body.description.trim() : null,
+        status: (typeof body.status === "string" ? body.status : "todo") as TaskStatus,
+        priority: (typeof body.priority === "string" ? body.priority : "medium") as TaskPriority,
+        assignee_type: body.assignee_type === "agent" ? "agent" : "human",
+        assignee_user_id: body.assignee_type === "agent" ? null : session.userId,
+        created_by: session.userId,
+        linear_issue_id: typeof body.linear_issue_id === "string" ? body.linear_issue_id : null,
+        linear_team_key: typeof body.linear_team_key === "string" ? body.linear_team_key : null,
+        agent_label_authorized: Boolean(body.agent_label_authorized ?? false),
+        metadata: asObj(body.metadata),
+        due_at: typeof body.due_at === "string" ? body.due_at : null,
+        completed_at: null,
+        created_at: ts,
+        updated_at: ts,
+      };
+      store.tasks.set(task.id, task);
+      emitRealtime(store, orgId, "task.created", { task_id: task.id });
+      return { status: 201, body: task };
+    }
+
+    const taskId = seg[1];
+    const task = store.tasks.get(taskId);
+    if (!task || task.org_id !== orgId) {
+      return { status: 404, body: { detail: "Tarea no encontrada." } };
+    }
+
+    if (seg.length === 2 && method === "GET") return { status: 200, body: task };
+    if (seg.length === 2 && method === "PATCH") {
+      if (typeof body.title === "string" && body.title.trim()) task.title = body.title.trim();
+      if (typeof body.description === "string") task.description = body.description;
+      if (typeof body.status === "string") {
+        task.status = body.status as TaskStatus;
+        task.completed_at = task.status === "done" ? nowIso() : null;
+      }
+      if (typeof body.priority === "string") task.priority = body.priority as TaskPriority;
+      if (body.assignee_type === "human" || body.assignee_type === "agent") {
+        task.assignee_type = body.assignee_type;
+      }
+      task.updated_at = nowIso();
+      emitRealtime(store, orgId, "task.updated", { task_id: task.id, status: task.status });
+      return { status: 200, body: task };
+    }
+    if (seg.length === 2 && method === "DELETE") {
+      store.tasks.delete(task.id);
+      emitRealtime(store, orgId, "task.deleted", { task_id: task.id });
+      return { status: 204 };
+    }
+    if (seg[2] === "authorize-agent" && method === "POST") {
+      const authorized = req.query.get("authorized") === "true";
+      task.agent_label_authorized = authorized;
+      task.updated_at = nowIso();
+      emitRealtime(store, orgId, "task.updated", { task_id: task.id, agent_label_authorized: authorized });
+      return { status: 200, body: task };
+    }
+    if (seg[2] === "notify" && method === "POST") {
+      const channels = req.query.getAll("channels");
+      const targetChannels = channels.length > 0 ? channels : ["in_app"];
+      const ts = nowIso();
+      if (targetChannels.includes("in_app")) {
+        const nId = makeId();
+        store.notifications.set(nId, {
+          id: nId,
+          org_id: orgId,
+          user_id: session.userId,
+          channel: "in_app",
+          category: "task",
+          title: `Recordatorio de tarea: ${task.title}`,
+          body: task.description,
+          data: { task_id: task.id },
+          source_task_id: task.id,
+          delivery_status: "delivered",
+          sent_at: ts,
+          read_at: null,
+          created_at: ts,
+        });
+      }
+      return {
+        status: 200,
+        body: {
+          dispatched: targetChannels.map((ch) => ({
+            channel: ch,
+            ok: true,
+            detail: ch === "in_app" ? "Entregado en bandeja" : "Simulado en entorno local",
+          })),
+        },
+      };
+    }
+
+    return { status: 404, body: { detail: "Ruta de tarea no encontrada." } };
+  }
+
+  // ---------------- WORKFLOWS ----------------
+  if (resource === "workflows") {
+    if (seg[1] === "templates" && method === "GET") {
+      const list: WorkflowTemplate[] = WORKFLOW_TEMPLATES.map(({ key, name, description, trigger_type }) => ({
+        key,
+        name,
+        description,
+        trigger_type,
+      }));
+      return { status: 200, body: list };
+    }
+
+    if (seg[1] === "from-template" && seg[2] && method === "POST") {
+      const tpl = WORKFLOW_TEMPLATES.find((t) => t.key === seg[2]);
+      if (!tpl) return { status: 404, body: { detail: "Plantilla no encontrada." } };
+      const ts = nowIso();
+      const wf: Workflow = {
+        id: makeId(),
+        org_id: orgId,
+        name: tpl.name,
+        description: tpl.description,
+        definition: structuredClone(tpl.definition),
+        trigger_type: tpl.trigger_type,
+        is_active: true,
+        version: 1,
+        created_by: session.userId,
+        created_at: ts,
+        updated_at: ts,
+      };
+      store.workflows.set(wf.id, wf);
+      return { status: 201, body: wf };
+    }
+
+    if (seg[1] === "runs" && seg[2] && method === "GET") {
+      const run = store.workflowRuns.get(seg[2]);
+      if (!run) return { status: 404, body: { detail: "Ejecución de flujo no encontrada." } };
+      const wf = store.workflows.get(run.workflow_id);
+      if (!wf || wf.org_id !== orgId) return { status: 404, body: { detail: "Ejecución de flujo no encontrada." } };
+      return { status: 200, body: run };
+    }
+
+    if (seg.length === 1 && method === "GET") {
+      const items = [...store.workflows.values()]
+        .filter((w) => w.org_id === orgId)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      return { status: 200, body: items };
+    }
+
+    if (seg.length === 1 && method === "POST") {
+      const name = String(body.name ?? "").trim() || "Flujo nuevo";
+      const def = asObj(body.definition);
+      const nodes = Array.isArray(def.nodes) ? def.nodes : [];
+      const edges = Array.isArray(def.edges) ? def.edges : [];
+      const ts = nowIso();
+      const wf: Workflow = {
+        id: makeId(),
+        org_id: orgId,
+        name,
+        description: typeof body.description === "string" ? body.description : null,
+        definition: {
+          nodes: nodes as WorkflowDefinition["nodes"],
+          edges: edges as WorkflowDefinition["edges"],
+        },
+        trigger_type: (typeof body.trigger_type === "string" ? body.trigger_type : "manual") as Workflow["trigger_type"],
+        is_active: true,
+        version: 1,
+        created_by: session.userId,
+        created_at: ts,
+        updated_at: ts,
+      };
+      store.workflows.set(wf.id, wf);
+      return { status: 201, body: wf };
+    }
+
+    const wfId = seg[1];
+    const wf = store.workflows.get(wfId);
+    if (!wf || wf.org_id !== orgId) {
+      return { status: 404, body: { detail: "Flujo no encontrado." } };
+    }
+
+    if (seg.length === 2 && method === "GET") return { status: 200, body: wf };
+    if (seg.length === 2 && method === "PATCH") {
+      if (typeof body.name === "string" && body.name.trim()) wf.name = body.name.trim();
+      if (typeof body.description === "string") wf.description = body.description;
+      if (typeof body.is_active === "boolean") wf.is_active = body.is_active;
+      if (typeof body.definition === "object" && body.definition !== null) {
+        const d = asObj(body.definition);
+        wf.definition = {
+          nodes: Array.isArray(d.nodes) ? (d.nodes as WorkflowDefinition["nodes"]) : wf.definition.nodes,
+          edges: Array.isArray(d.edges) ? (d.edges as WorkflowDefinition["edges"]) : wf.definition.edges,
+        };
+        wf.version += 1;
+      }
+      wf.updated_at = nowIso();
+      return { status: 200, body: wf };
+    }
+    if (seg.length === 2 && method === "DELETE") {
+      store.workflows.delete(wf.id);
+      return { status: 204 };
+    }
+
+    if (seg[2] === "runs") {
+      if (method === "GET") {
+        const items = [...store.workflowRuns.values()]
+          .filter((r) => r.workflow_id === wf.id)
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        return { status: 200, body: { items, total: items.length } };
+      }
+      if (method === "POST") {
+        const ts = nowIso();
+        const input = asObj(body.input);
+        const steps: WorkflowRunStep[] = wf.definition.nodes.map((node, index) => ({
+          id: makeId(),
+          seq: index + 1,
+          node_id: node.id,
+          node_type: node.type,
+          status: "succeeded",
+          input: index === 0 ? input : { from_step: index },
+          output: { node: node.label, executed: true },
+          error: null,
+          attempt: 1,
+          started_at: ts,
+          finished_at: ts,
+        }));
+        const run: WorkflowRun = {
+          id: makeId(),
+          workflow_id: wf.id,
+          status: "succeeded",
+          input,
+          output: { nodes_executed: steps.length },
+          error: null,
+          started_at: ts,
+          finished_at: ts,
+          created_at: ts,
+          steps,
+        };
+        store.workflowRuns.set(run.id, run);
+        return { status: 201, body: run };
+      }
+    }
+
+    return { status: 404, body: { detail: "Ruta de flujo no encontrada." } };
+  }
+
+  // ---------------- AGENTS ----------------
+  if (resource === "agents") {
+    if (seg[1] === "profiles" && method === "GET") {
+      return { status: 200, body: LLM_PROFILES };
+    }
+    if (seg[1] === "tools" && method === "GET") {
+      return { status: 200, body: TOOL_SPECS };
+    }
+    if (seg[1] === "notifications" && seg[2] === "recent" && method === "GET") {
+      const limit = Math.max(1, Number(req.query.get("limit") ?? "10") || 10);
+      const items = [...store.notifications.values()]
+        .filter((n) => n.org_id === orgId)
+        .slice(0, limit);
+      return { status: 200, body: items };
+    }
+
+    if (seg[1] === "runs") {
+      if (seg.length === 2 && method === "GET") {
+        const limit = Math.max(1, Number(req.query.get("limit") ?? "50") || 50);
+        const items = [...store.agentRuns.values()]
+          .filter((r) => r.org_id === orgId)
+          .sort((a, b) => b.created_at.localeCompare(a.created_at));
+        return { status: 200, body: { items: items.slice(0, limit), total: items.length } };
+      }
+
+      if (seg.length === 2 && method === "POST") {
+        const taskId = String(body.task_id ?? "");
+        const task = store.tasks.get(taskId);
+        if (!task || task.org_id !== orgId) {
+          return { status: 404, body: { detail: "Tarea no encontrada." } };
+        }
+        if (!task.agent_label_authorized) {
+          return {
+            status: 403,
+            body: { detail: "La tarea no tiene autorización de agente IA (etiqueta ai-agent en Linear)." },
+          };
+        }
+
+        const ts = nowIso();
+        const provider = typeof body.provider === "string" && body.provider ? body.provider : "gemini";
+        const model = typeof body.model === "string" && body.model ? body.model : "gemini-2.0-flash";
+        const goal = typeof body.goal === "string" && body.goal.trim() ? body.goal.trim() : task.title;
+
+        const run: AgentRun = {
+          id: makeId(),
+          org_id: orgId,
+          task_id: task.id,
+          status: "succeeded",
+          provider,
+          model,
+          system_prompt: typeof body.system_prompt === "string" ? body.system_prompt : null,
+          goal,
+          plan: { steps: ["Validar autorización de etiqueta", "Analizar objetivo", "Generar resumen operativo"] },
+          output: {
+            summary: `Ejecución completada para "${goal}" usando ${provider}/${model}. Etiqueta IA verificada sin acciones críticas pendientes.`,
+          },
+          error: null,
+          token_usage: { input_tokens: 640, output_tokens: 215 },
+          linear_issue_id: task.linear_issue_id,
+          started_at: ts,
+          finished_at: ts,
+          created_at: ts,
+          steps: [
+            {
+              id: makeId(),
+              seq: 1,
+              kind: "thought",
+              name: "Verificación de contrato Linear",
+              input: { task_id: task.id, agent_label_authorized: true },
+              output: { verified: true },
+              status: "succeeded",
+            },
+            {
+              id: makeId(),
+              seq: 2,
+              kind: "action",
+              name: "Análisis y ejecución",
+              input: { goal, provider, model },
+              output: { progress: "100%" },
+              status: "succeeded",
+            },
+            {
+              id: makeId(),
+              seq: 3,
+              kind: "output",
+              name: "Resultado final",
+              input: {},
+              output: { summary: `Tarea "${task.title}" procesada correctamente.` },
+              status: "succeeded",
+            },
+          ],
+        };
+        store.agentRuns.set(run.id, run);
+        emitRealtime(store, orgId, "agent.run.created", { run_id: run.id, status: run.status });
+        return { status: 201, body: run };
+      }
+
+      const runId = seg[2];
+      const run = store.agentRuns.get(runId);
+      if (!run || run.org_id !== orgId) {
+        return { status: 404, body: { detail: "Ejecución de agente no encontrada." } };
+      }
+
+      if (seg.length === 3 && method === "GET") return { status: 200, body: run };
+      if (seg[3] === "cancel" && method === "POST") {
+        run.status = "cancelled";
+        run.finished_at = nowIso();
+        emitRealtime(store, orgId, "agent.run.cancelled", { run_id: run.id });
+        return { status: 200, body: run };
+      }
+    }
+
+    return { status: 404, body: { detail: "Ruta de agentes no encontrada." } };
+  }
+
+  // ---------------- APPROVALS (HITL) ----------------
+  if (resource === "approvals") {
+    if (seg.length === 1 && method === "GET") {
+      const statusFilter = req.query.get("status");
+      const limit = Math.max(1, Number(req.query.get("limit") ?? "50") || 50);
+      let items = [...store.approvals.values()]
+        .filter((a) => a.org_id === orgId)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      if (statusFilter) items = items.filter((a) => a.status === statusFilter);
+      return { status: 200, body: { items: items.slice(0, limit), total: items.length } };
+    }
+
+    if (seg.length === 1 && method === "POST") {
+      const title = String(body.title ?? "").trim();
+      if (!title) return { status: 422, body: { detail: "El título es obligatorio." } };
+      const ts = nowIso();
+      const appr: Approval = {
+        id: makeId(),
+        org_id: orgId,
+        task_id: typeof body.task_id === "string" ? body.task_id : null,
+        agent_run_id: typeof body.agent_run_id === "string" ? body.agent_run_id : null,
+        requested_by: session.userId,
+        title,
+        description: typeof body.description === "string" ? body.description : null,
+        payload: asObj(body.payload),
+        status: "pending",
+        decided_by: null,
+        decision_note: null,
+        requested_at: ts,
+        decided_at: null,
+        expires_at: null,
+        created_at: ts,
+      };
+      store.approvals.set(appr.id, appr);
+      emitRealtime(store, orgId, "approval.created", { approval_id: appr.id });
+      return { status: 201, body: appr };
+    }
+
+    const appr = store.approvals.get(seg[1]);
+    if (!appr || appr.org_id !== orgId) {
+      return { status: 404, body: { detail: "Aprobación no encontrada." } };
+    }
+
+    if (seg.length === 2 && method === "GET") return { status: 200, body: appr };
+    if (seg[2] === "decide" && method === "POST") {
+      const approve = Boolean(body.approve);
+      const note = typeof body.note === "string" ? body.note : null;
+      const ts = nowIso();
+      appr.status = approve ? "approved" : "rejected";
+      appr.decided_by = session.userId;
+      appr.decision_note = note;
+      appr.decided_at = ts;
+
+      if (appr.agent_run_id) {
+        const linkedRun = store.agentRuns.get(appr.agent_run_id);
+        if (linkedRun && linkedRun.org_id === orgId) {
+          linkedRun.status = approve ? "succeeded" : "cancelled";
+          linkedRun.finished_at = ts;
+          linkedRun.steps.push({
+            id: makeId(),
+            seq: linkedRun.steps.length + 1,
+            kind: "output",
+            name: approve ? "Aprobación HITL concedida" : "Aprobación HITL rechazada",
+            input: { approval_id: appr.id },
+            output: { approved: approve, note: note ?? "" },
+            status: approve ? "succeeded" : "cancelled",
+          });
+          if (approve) {
+            linkedRun.output = {
+              summary: "Acción crítica aprobada por operador humano y completada con éxito.",
+            };
+          }
+          emitRealtime(store, orgId, "agent.run.updated", { run_id: linkedRun.id, status: linkedRun.status });
+        }
+      }
+
+      const notifId = makeId();
+      store.notifications.set(notifId, {
+        id: notifId,
+        org_id: orgId,
+        user_id: session.userId,
+        channel: "in_app",
+        category: "approval",
+        title: approve ? `Aprobado: ${appr.title}` : `Rechazado: ${appr.title}`,
+        body: note || (approve ? "El agente reanudó y finalizó la ejecución." : "La acción crítica fue cancelada."),
+        data: { approval_id: appr.id },
+        source_task_id: appr.task_id,
+        delivery_status: "delivered",
+        sent_at: ts,
+        read_at: null,
+        created_at: ts,
+      });
+
+      emitRealtime(store, orgId, "approval.decided", { approval_id: appr.id, status: appr.status });
+      emitRealtime(store, orgId, "notification.created", { notification_id: notifId });
+      return { status: 200, body: appr };
+    }
+
+    return { status: 404, body: { detail: "Ruta de aprobaciones no encontrada." } };
+  }
+
+  // ---------------- NOTIFICATIONS ----------------
+  if (resource === "notifications") {
+    if (seg.length === 1 && method === "GET") {
+      const limit = Math.max(1, Number(req.query.get("limit") ?? "100") || 100);
+      const all = [...store.notifications.values()]
+        .filter((n) => n.org_id === orgId && n.user_id === session.userId)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      const unread = all.filter((n) => !n.read_at).length;
+      return { status: 200, body: { items: all.slice(0, limit), total: all.length, unread } };
+    }
+
+    if (seg[1] === "test" && method === "POST") {
+      const channels = req.query.getAll("channels");
+      const targetChannels = channels.length > 0 ? channels : ["in_app", "push"];
+      const ts = nowIso();
+      if (targetChannels.includes("in_app")) {
+        const nId = makeId();
+        store.notifications.set(nId, {
+          id: nId,
+          org_id: orgId,
+          user_id: session.userId,
+          channel: "in_app",
+          category: "test",
+          title: "Notificación de prueba",
+          body: "Verificación multicanal desde SistemAutomata.",
+          data: { channels: targetChannels },
+          source_task_id: null,
+          delivery_status: "delivered",
+          sent_at: ts,
+          read_at: null,
+          created_at: ts,
+        });
+        emitRealtime(store, orgId, "notification.created", { notification_id: nId });
+      }
+      return {
+        status: 200,
+        body: {
+          dispatched: targetChannels.map((ch) => ({
+            channel: ch,
+            ok: true,
+            detail: ch === "in_app" ? "Entregada en bandeja in-app" : "Simulada en modo local",
+          })),
+        },
+      };
+    }
+
+    if (seg[1] === "read" && method === "POST") {
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+      const ts = nowIso();
+      let marked = 0;
+      for (const n of store.notifications.values()) {
+        if (n.org_id === orgId && n.user_id === session.userId && !n.read_at) {
+          if (ids.length === 0 || ids.includes(n.id)) {
+            n.read_at = ts;
+            marked += 1;
+          }
+        }
+      }
+      return { status: 200, body: { marked } };
+    }
+
+    if (seg[1] === "push" && seg[2] === "subscribe" && method === "POST") {
+      const id = makeId();
+      store.pushSubscriptions.set(id, {
+        id,
+        userId: session.userId,
+        endpoint: String(body.endpoint ?? ""),
+      });
+      return { status: 201, body: { id, ok: true } };
+    }
+
+    if (seg.length === 2 && method === "DELETE") {
+      const n = store.notifications.get(seg[1]);
+      if (!n || n.org_id !== orgId) return { status: 404, body: { detail: "Notificación no encontrada." } };
+      store.notifications.delete(n.id);
+      return { status: 204 };
+    }
+
+    return { status: 404, body: { detail: "Ruta de notificaciones no encontrada." } };
+  }
+
+  // ---------------- INTEGRATIONS ----------------
+  if (resource === "integrations") {
+    if (seg.length === 1 && method === "GET") {
+      const providerFilter = req.query.get("provider");
+      let items = [...store.integrations.values()]
+        .filter((i) => i.org_id === orgId)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      if (providerFilter) items = items.filter((i) => i.provider === providerFilter);
+      return { status: 200, body: items };
+    }
+
+    if (seg.length === 1 && method === "POST") {
+      const provider = String(body.provider ?? "").trim() as Provider;
+      const name = String(body.name ?? "").trim();
+      if (!provider || !name) {
+        return { status: 422, body: { detail: "Proveedor y nombre son obligatorios." } };
+      }
+      const ts = nowIso();
+      const item: Integration = {
+        id: makeId(),
+        org_id: orgId,
+        provider,
+        name,
+        config: asObj(body.config),
+        status: "connected",
+        last_error: null,
+        last_checked_at: ts,
+        created_at: ts,
+        secret_masked: maskSecret(typeof body.secret === "string" ? body.secret : undefined),
+      };
+      store.integrations.set(item.id, item);
+      return { status: 201, body: item };
+    }
+
+    const item = store.integrations.get(seg[1]);
+    if (!item || item.org_id !== orgId) {
+      return { status: 404, body: { detail: "Integración no encontrada." } };
+    }
+
+    if (seg[2] === "test" && method === "POST") {
+      item.status = "connected";
+      item.last_error = null;
+      item.last_checked_at = nowIso();
+      return { status: 200, body: { ok: true, detail: "Conexión validada (entorno local)", latency_ms: 18 } };
+    }
+
+    if (seg.length === 2 && method === "DELETE") {
+      store.integrations.delete(item.id);
+      return { status: 204 };
+    }
+
+    return { status: 404, body: { detail: "Ruta de integraciones no encontrada." } };
+  }
+
+  // ---------------- OAUTH ----------------
+  if (resource === "oauth") {
+    if (seg[1] === "providers" && method === "GET") {
+      return { status: 200, body: OAUTH_PROVIDERS };
+    }
+    if (seg[2] === "authorize" && method === "GET") {
+      const provider = seg[1] as Provider;
+      const match = OAUTH_PROVIDERS.find((p) => p.provider === provider);
+      if (!match) return { status: 404, body: { detail: "Proveedor OAuth no soportado." } };
+      return {
+        status: 400,
+        body: { detail: `OAuth2 para ${provider} requiere credenciales de servidor en .env.` },
+      };
+    }
+    if (seg[3] === "refresh" && method === "POST") {
+      const item = store.integrations.get(seg[2]);
+      if (!item || item.org_id !== orgId) {
+        return { status: 404, body: { detail: "Integración no encontrada." } };
+      }
+      return {
+        status: 200,
+        body: {
+          id: item.id,
+          provider: item.provider,
+          name: item.name,
+          status: item.status,
+          oauth_account: {},
+          token_expires_at: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      };
+    }
+
+    return { status: 404, body: { detail: "Ruta OAuth no encontrada." } };
+  }
+
+  // ---------------- SANDBOX (FASE 2C) ----------------
+  if (resource === "sandbox") {
+    const membership = [...store.memberships.values()].find(
+      (m) => m.org_id === orgId && m.user_id === session.userId,
+    );
+    const role = membership?.role ?? "VIEWER";
+    if (role !== "OWNER" && role !== "ADMIN") {
+      return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+    }
+
+    if (seg[1] === "runs" && seg.length === 2 && method === "GET") {
+      const statusFilter = req.query.get("status");
+      const offset = Math.max(0, Number(req.query.get("offset") ?? "0") || 0);
+      const limit = Math.max(1, Number(req.query.get("limit") ?? "50") || 50);
+      let items = [...store.sandboxRuns.values()]
+        .filter((r) => r.org_id === orgId)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      if (statusFilter) {
+        items = items.filter((r) => r.status === statusFilter);
+      }
+      return {
+        status: 200,
+        body: { items: items.slice(offset, offset + limit), total: items.length, offset, limit },
+      };
+    }
+
+    if (seg[1] === "exec" && seg.length === 2 && method === "POST") {
+      const commands = Array.isArray(body.commands)
+        ? body.commands.map((c) => String(c).trim()).filter(Boolean)
+        : [];
+      if (commands.length === 0) {
+        return { status: 400, body: { detail: "commands must be a non-empty list" } };
+      }
+      const repoUrl = typeof body.repo_url === "string" && body.repo_url.trim() ? body.repo_url.trim() : null;
+      if (repoUrl) {
+        if (repoUrl.startsWith("-") || !repoUrl.startsWith("https://")) {
+          return { status: 400, body: { detail: "Only https:// repository URLs are allowed" } };
+        }
+        const host = repoUrl.slice(8).split("/")[0]?.split(":")[0]?.toLowerCase() ?? "";
+        if (!host || host === "localhost" || host === "127.0.0.1" || host === "169.254.169.254") {
+          return { status: 400, body: { detail: "Repository host is blocked (SSRF protection)" } };
+        }
+      }
+      const ref = typeof body.ref === "string" && body.ref.trim() ? body.ref.trim() : null;
+      if (ref && (ref.startsWith("-") || ref.includes(".."))) {
+        return { status: 400, body: { detail: "ref contains invalid characters" } };
+      }
+
+      const ts = nowIso();
+      const timeoutSeconds = Math.min(Math.max(Number(body.timeout_seconds ?? 120) || 120, 1), 600);
+      const isFailure = commands.some((c) => c.includes("exit 1") || c.includes("false"));
+      const statusValue: SandboxStatus = isFailure ? "failed" : "succeeded";
+      const run: SandboxRun = {
+        id: makeId(),
+        org_id: orgId,
+        requested_by: session.userId,
+        task_id: typeof body.task_id === "string" ? body.task_id : null,
+        agent_run_id: typeof body.agent_run_id === "string" ? body.agent_run_id : null,
+        image: "python:3.12-slim",
+        repo_url: repoUrl,
+        ref,
+        commands,
+        status: statusValue,
+        exit_code: isFailure ? 1 : 0,
+        stdout: isFailure
+          ? ""
+          : commands.map((cmd) => `$ ${cmd}\nOK`).join("\n"),
+        stderr: isFailure ? "Command exited with non-zero status 1" : "",
+        truncated: false,
+        timeout_seconds: timeoutSeconds,
+        duration_ms: 145,
+        started_at: ts,
+        finished_at: ts,
+        created_at: ts,
+        updated_at: ts,
+      };
+      store.sandboxRuns.set(run.id, run);
+      return { status: 200, body: run };
+    }
+
+    if (seg[1] === "runs" && seg[2]) {
+      const run = store.sandboxRuns.get(seg[2]);
+      if (!run || run.org_id !== orgId) {
+        return { status: 404, body: { detail: "Sandbox run not found" } };
+      }
+      if (method === "GET") return { status: 200, body: run };
+      if (method === "DELETE") {
+        store.sandboxRuns.delete(run.id);
+        return { status: 204 };
+      }
+    }
+
+    return { status: 404, body: { detail: "Ruta de sandbox no encontrada." } };
+  }
+
+  return { status: 404, body: { detail: `Endpoint /api/v1/${seg.join("/")} no encontrado.` } };
+}

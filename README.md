@@ -95,6 +95,30 @@ GOOGLE_OAUTH_CLIENT_ID=
 GOOGLE_OAUTH_CLIENT_SECRET=
 ```
 
+### Sandbox Docker Efímero (Fase 2C)
+
+Para validar repositorios, linters (`ruff`) y suites de pruebas (`pytest`) antes de abrir Draft PRs, la plataforma incorpora un sandbox Docker efímero multi-tenant (`SandboxRun` con RLS real en `sandbox_runs`):
+
+- **Aislamiento y endurecimiento:** contenedores desechables (`--rm --cpus --memory --pids-limit 128 --read-only --tmpfs /tmp:rw,noexec,nosuid --security-opt no-new-privileges --network ...`) ejecutados mediante `asyncio.create_subprocess_exec` sin `shell=True`, limpieza garantizada en `finally` (`docker rm -f`), validación estricta de `repo_url` (`https://` únicamente, bloqueo anti-SSRF y anti-inyección de flags), truncado de salida (`SANDBOX_MAX_OUTPUT_BYTES`) y enmascarado de tokens en logs/DB.
+- **Integración IA y DAG:** herramienta `sandbox_run` registrada con `RiskLevel.WRITE_CRITICAL` (`requires_approval=True`) con resolución de token GitHub vía `extract_access_token`, y nodo DAG `sandbox_exec`.
+- **Endpoints admin (`require_admin`):**
+  - `GET /api/v1/sandbox/runs` — historial paginado de corridas de la organización.
+  - `POST /api/v1/sandbox/exec` — ejecución de comandos/clonación efímera (`503` controlado si `SANDBOX_ENABLED=false` o Docker no está disponible).
+  - `GET /api/v1/sandbox/runs/{run_id}` — detalle y salida (`stdout`/`stderr`) de una corrida.
+  - `DELETE /api/v1/sandbox/runs/{run_id}` — cancelación/eliminación auditada de una corrida.
+- **Frontend (`/settings/sandbox`):** vista administrativa para lanzar ejecuciones de prueba, inspeccionar logs y gestionar el historial.
+
+Configuración en `.env`:
+```bash
+SANDBOX_ENABLED=false
+SANDBOX_IMAGE=python:3.12-slim
+SANDBOX_CPU_LIMIT=1.0
+SANDBOX_MEMORY_LIMIT=512m
+SANDBOX_TIMEOUT_SECONDS=120
+SANDBOX_NETWORK=none
+SANDBOX_MAX_OUTPUT_BYTES=65536
+```
+
 ### Digest organizacional programado
 
 Un administrador habilita el digest enviando el objeto `digest` completo (el endpoint reemplaza su configuración anidada):

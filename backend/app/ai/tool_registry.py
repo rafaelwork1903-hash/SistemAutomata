@@ -360,6 +360,26 @@ _BUILTIN_TOOLS: tuple[ToolSpec, ...] = (
         requires_approval=False,
         risk_level=RiskLevel.WRITE_SOFT,
     ),
+    ToolSpec(
+        name="sandbox_run",
+        description=(
+            "Clone an HTTPS repository (optional) and run test/lint commands inside an "
+            "ephemeral isolated Docker sandbox."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "commands": {"type": "array", "items": {"type": "string"}},
+                "repo_url": {"type": "string"},
+                "ref": {"type": "string"},
+                "timeout_seconds": {"type": "integer"},
+                "use_github_token": {"type": "boolean"},
+            },
+            "required": ["commands"],
+        },
+        requires_approval=True,
+        risk_level=RiskLevel.WRITE_CRITICAL,
+    ),
 )
 
 

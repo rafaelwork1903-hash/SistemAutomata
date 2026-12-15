@@ -12,6 +12,7 @@ from app.api.v1 import (
     notifications,
     oauth,
     orgs,
+    sandbox,
     tasks,
     webhooks,
     workflows,
@@ -32,6 +33,7 @@ for module_router in (
     integrations.router,
     webhooks.router,
     dlq.router,
+    sandbox.router,
 ):
     api_router.include_router(module_router)
 
