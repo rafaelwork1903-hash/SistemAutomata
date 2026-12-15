@@ -387,3 +387,71 @@ def test_worker_registers_dlq_and_digest_jobs() -> None:
         cron_job.calculate_next(now)
         assert cron_job.next_run is not None
         assert cron_job.next_run.tzinfo is UTC
+
+
+async def test_github_webhook_dlq_capture_does_not_touch_expired_orm_after_rollback() -> None:
+    """Regression INC-013: rollback expires ORM objects; DLQ capture must use cached org_id."""
+    import hashlib
+    import hmac
+    import json
+
+    from fastapi import HTTPException
+
+    from app.api.v1.webhooks import github_webhook
+
+    org_id = uuid.uuid4()
+    expired = False
+
+    class _ExpiringOrg:
+        @property
+        def id(self) -> uuid.UUID:
+            if expired:
+                raise RuntimeError("MissingGreenlet simulation: expired ORM access after rollback")
+            return org_id
+
+    session = MagicMock()
+
+    async def _rollback() -> None:
+        nonlocal expired
+        expired = True
+
+    session.rollback = AsyncMock(side_effect=_rollback)
+    session.commit = AsyncMock()
+
+    secret = "gh-secret"
+    body = json.dumps({"action": "opened", "repository": [1]}).encode()
+    sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+    request = MagicMock()
+    request.body = AsyncMock(return_value=body)
+    request.headers = {
+        "x-hub-signature-256": sig,
+        "x-github-event": "pull_request",
+    }
+    request.url = SimpleNamespace(path="/api/v1/webhooks/github/acme")
+
+    integration = SimpleNamespace(id=uuid.uuid4(), config={"webhook_secret": secret})
+    capture = AsyncMock()
+    set_rls = AsyncMock()
+
+    with (
+        patch(
+            "app.api.v1.webhooks._resolve_org_by_slug",
+            new=AsyncMock(return_value=_ExpiringOrg()),
+        ),
+        patch(
+            "app.api.v1.webhooks._get_connected_integration",
+            new=AsyncMock(return_value=integration),
+        ),
+        patch("app.api.v1.webhooks.set_rls_org", new=set_rls),
+        patch("app.api.v1.webhooks._capture_dlq", new=capture),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await github_webhook("acme", request, session)
+
+    assert exc_info.value.status_code == 500
+    set_rls.assert_awaited_once_with(session, org_id)
+    capture.assert_awaited_once()
+    assert capture.await_args.args[1] == org_id
+    assert capture.await_args.args[4] == "/api/v1/webhooks/github/acme"
+    session.commit.assert_awaited_once()

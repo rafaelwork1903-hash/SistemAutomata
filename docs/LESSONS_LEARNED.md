@@ -149,3 +149,13 @@
 - **Regla preventiva obligatoria:**
   1. Configurar siempre `WorkerSettings.timezone = UTC` (objeto `datetime.timezone`, nunca string `"UTC"`).
   2. Cuando se agreguen o modifiquen crons en `WorkerSettings`, instanciar `worker = create_worker(WorkerSettings)` en el test unitario y verificar que `datetime.now(tz=worker.timezone)` y `cron_job.calculate_next(now)` funcionan sin excepciones.
+
+---
+
+## INC-013 — `MissingGreenlet` tras `await session.rollback()` al leer atributos ORM y `endpoint_path` sin prefijo `/api/v1` (2026-12-15)
+
+- **Síntoma:** En CI (PostgreSQL 16 real), `test_github_failure_captures_dlq_and_manual_retry_is_audited` falló con `sqlalchemy.exc.MissingGreenlet: greenlet_spawn has not been called; can't call await_() here`. Además, las rutas de webhook guardaban `endpoint_path` sin prefijo `/api/v1` (`f"/webhooks/..."`) mientras la ruta HTTP real y los tests esperaban `/api/v1/webhooks/...`.
+- **Causa raíz:** En SQLAlchemy async, `expire_on_commit=False` **NO** evita que `await session.rollback()` expire todos los atributos de las instancias ORM cargadas en la sesión (`org`, `workflow`, `integration`). Al acceder inmediatamente a `org.id` o `workflow.org_id` dentro del `except:` tras `await session.rollback()`, SQLAlchemy intenta un lazy-refresh síncrono y lanza `MissingGreenlet`.
+- **Regla preventiva obligatoria:**
+  1. **Cachear siempre los IDs escalares (`org_id = org.id`, `workflow_id = workflow.id`) en variables locales ANTES de cualquier `try:` que pueda llamar a `await session.rollback()`.** Nunca leer atributos de modelos ORM después de un `rollback()`.
+  2. Usar `request.url.path` al registrar `endpoint_path` en la DLQ para conservar la ruta HTTP real completa (`/api/v1/webhooks/...`).
