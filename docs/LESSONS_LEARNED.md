@@ -196,12 +196,12 @@
 ## INC-016 — Fuga de artefactos de preview (`bun.lock`, `API_BASE=""`, route handler mock sin guarda), `.env.example` corrupto y 3 errores Ruff en Fase 2C (2026-12-15)
 
 - **Síntoma:** Al auditar Fase 2C (`d50728f` / `61368c3`), aunque la arquitectura de sandbox fue sólida, surgieron 4 problemas de higiene y producción:
-  1. Se subió un archivo `bun.lock` vacío en la raíz del repo, provocando un warning en `next lint` y `next build` (`We detected multiple lockfiles...`), incumpliendo el criterio de **0 warnings**.
+  1. Se subió un archivo `bun.lock` vacío, `package.json` raíz (con `"workspaces": ["frontend"]`) y `metadata.json` de AI Studio en la raíz del repo: `bun.lock` provocaba un warning en `next lint`/`next build` (`We detected multiple lockfiles...`), y `"workspaces": ["frontend"]` hacía que `npm ci` en `frontend/` (CI) buscara `/package-lock.json` en la raíz en lugar de `frontend/package-lock.json`, rompiendo CI con `EUSAGE`.
   2. `frontend/src/lib/api-client.ts` cambió el fallback por defecto de `API_BASE` a `""` y `frontend/src/app/api/v1/[...path]/route.ts` exponía un backend mock en memoria sin guarda de entorno, haciendo que cualquier despliegue sin `NEXT_PUBLIC_API_URL` hablara contra datos falsos en lugar de FastAPI.
   3. El commit `61368c3` se subió directo a `origin/main` corrompiendo `.env.example` (borrando variables base como `DATABASE_URL` y duplicando `WATCHDOG_STALE_MINUTES`), y dejando 3 errores de Ruff (`PIE810`, `ISC004`, `PERF402`) en `sandbox_service.py` que rompen CI.
   4. Al leer el token GitHub en `sandbox.py` / `tool_executor.py` / `node_executors.py`, un `VaultError` en `decrypt_secret` propagaba HTTP 500 en lugar de degradar de forma segura.
 - **Regla preventiva obligatoria:**
-  1. **Nunca subir `bun.lock` ni artefactos de entorno preview** a la raíz del monorepo; verificar siempre que `next lint` y `next build` terminen con **0 warnings**.
+  1. **Nunca subir `bun.lock`, `metadata.json` ni `package.json` raíz con `"workspaces"`** (artefactos de entorno preview) a la raíz del monorepo; verificar siempre `cd frontend && npm ci --dry-run` y que `next lint` / `next build` terminen con **0 warnings**.
   2. **Mantener `API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"`** y proteger cualquier route handler mock (`/api/v1/[...path]`) detrás de una variable explícita de preview (`CONTROL_PLANE_API_DIR` / `ENABLE_MOCK_BACKEND=true`), devolviendo `404` por defecto.
   3. **Nunca pushear directo a `main` ni sobrescribir `.env.example` con herramientas automáticas de preview** sin revisar `git diff .env.example` y pasar `cd backend && .venv/bin/ruff check .`.
   4. **Envolver `decrypt_secret(...)` con `except VaultError:`** cuando la credencial sea opcional (como el token GitHub en el sandbox).

@@ -313,7 +313,7 @@
   1. `backend/app/services/sandbox_service.py`: corregidos 3 errores de Ruff (`PIE810`, `ISC004`, `PERF402`) que bloqueaban CI, más `actor_type` explícito en `delete_run`.
   2. `backend/app/api/v1/sandbox.py`, `backend/app/ai/tool_executor.py`, `backend/app/workflows/node_executors.py`: protegido `decrypt_secret` contra `VaultError` al resolver token GitHub opcional.
   3. `.env.example`: restaurado desde la corrupción del commit `61368c3` conservando todas las variables base + bloque único de Fase 2C (`SANDBOX_*`).
-  4. `bun.lock` (0 bytes) eliminado para suprimir el warning de lockfiles múltiples en `next lint`/`next build` (**0 warnings**).
+  4. `bun.lock`, `package.json` raíz (con `"workspaces": ["frontend"]`, que rompía `npm ci` en CI al buscar lockfile en la raíz) y `metadata.json` eliminados para restaurar `npm ci` y suprimir el warning de lockfiles múltiples (**0 warnings**).
   5. `frontend/src/lib/api-client.ts` y `frontend/src/app/api/v1/[...path]/route.ts`: restaurado `API_BASE` por defecto a `"http://localhost:8000"` y protegido el route handler mock para que solo responda cuando `CONTROL_PLANE_API_DIR` o `ENABLE_MOCK_BACKEND=true` estén activos (devuelve `404` en despliegues normales).
 - **Pruebas locales:** Backend `ruff check .` (**0 errores**), `pytest tests/unit -q` (**138 passed**), `pytest tests/integration --collect-only -q` (**38 tests**), imports OK; Frontend `npm run typecheck && npm run lint && npm run build` (**0 errores, 0 warnings**, 16/16 rutas).
 - **Siguiente paso recomendado:** Ejecutar `git push` en `feat/fase-2c-sandbox`, abrir/mergear PR contra `main` tras CI verde (reparando `origin/main` desde `61368c3`), y arrancar **Fase 3A (`feat/fase-3a-observability-quotas`)**.
