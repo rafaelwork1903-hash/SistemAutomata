@@ -13,6 +13,7 @@ import {
   Plug,
   Building2,
   UserCircle,
+  Terminal,
   X,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -28,6 +29,7 @@ const primaryNav = [
 
 const settingsNav = [
   { href: "/settings/integrations", label: "Integraciones", icon: Plug },
+  { href: "/settings/sandbox", label: "Sandbox", icon: Terminal },
   { href: "/settings/org", label: "Organización", icon: Building2 },
   { href: "/settings/profile", label: "Perfil", icon: UserCircle },
 ];

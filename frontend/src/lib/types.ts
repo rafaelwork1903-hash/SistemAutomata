@@ -329,6 +329,61 @@ export const RUN_STATUS_LABELS: Record<string, string> = {
   cancelled: "Cancelado",
 };
 
+export type SandboxStatus =
+  | "pending"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "timed_out"
+  | "cancelled";
+
+export interface SandboxRun {
+  id: string;
+  org_id: string;
+  requested_by: string | null;
+  task_id: string | null;
+  agent_run_id: string | null;
+  image: string;
+  repo_url: string | null;
+  ref: string | null;
+  commands: string[];
+  status: SandboxStatus;
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  timeout_seconds: number;
+  duration_ms: number | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SandboxRunList {
+  items: SandboxRun[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface SandboxExecPayload {
+  commands: string[];
+  repo_url?: string;
+  ref?: string;
+  timeout_seconds?: number;
+  use_github_token?: boolean;
+}
+
+export const SANDBOX_STATUS_LABELS: Record<string, string> = {
+  pending: "Pendiente",
+  running: "Ejecutando",
+  succeeded: "Exitoso",
+  failed: "Fallido",
+  timed_out: "Tiempo agotado",
+  cancelled: "Cancelado",
+};
+
 export const ROLE_LABELS: Record<Role, string> = {
   VIEWER: "Observador",
   MEMBER: "Miembro",

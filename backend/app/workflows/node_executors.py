@@ -22,7 +22,9 @@ from app.connectors import (
     get_connector,
 )
 from app.core.config import settings
-from app.db.models import Integration, IntegrationStatus, Provider, Task
+from app.core.crypto import decrypt_secret, extract_access_token
+from app.db.models import Integration, IntegrationStatus, Provider, SandboxStatus, Task
+from app.services.sandbox_service import SandboxService
 
 logger = logging.getLogger(__name__)
 
@@ -360,6 +362,57 @@ class NodeExecutorRegistry:
             goal=str(_resolve_ref(goal, context)) if goal is not None else None,
         )
         return {"ok": True, **(result or {})}
+
+    async def node_sandbox_exec(self, config: dict, context: dict) -> dict:
+        """Execute commands (and optional HTTPS repo clone) inside an ephemeral sandbox."""
+        session = self.services.extra["session"]
+        raw_commands = config.get("commands")
+        if isinstance(raw_commands, str):
+            commands = [str(_resolve_ref(raw_commands, context))]
+        elif isinstance(raw_commands, list):
+            commands = [str(_resolve_ref(item, context)) for item in raw_commands]
+        else:
+            commands = []
+
+        raw_repo = config.get("repo_url")
+        repo_url = str(_resolve_ref(raw_repo, context)) if raw_repo else None
+        raw_ref = config.get("ref")
+        ref = str(_resolve_ref(raw_ref, context)) if raw_ref else None
+
+        github_token: str | None = None
+        if repo_url and bool(config.get("use_github_token", True)):
+            integration = (
+                await session.execute(
+                    select(Integration).where(
+                        Integration.org_id == uuid.UUID(self.services.org_id),
+                        Integration.provider == Provider.GITHUB.value,
+                        Integration.status == IntegrationStatus.CONNECTED.value,
+                    )
+                )
+            ).scalar_one_or_none()
+            if integration is not None and integration.secret_envelope:
+                plaintext = decrypt_secret(self.services.org_id, integration.secret_envelope)
+                github_token = extract_access_token(plaintext) or None
+
+        timeout_seconds = int(self.timeout_for(config))
+        service = SandboxService(session, self.services.org_id)
+        run = await service.execute_in_sandbox(
+            self.services.org_id,
+            repo_url=repo_url,
+            ref=ref,
+            commands=commands,
+            github_token=github_token,
+            timeout_seconds=timeout_seconds,
+        )
+        return {
+            "ok": run.status == SandboxStatus.SUCCEEDED.value,
+            "run_id": str(run.id),
+            "status": run.status,
+            "exit_code": run.exit_code,
+            "stdout": run.stdout,
+            "stderr": run.stderr,
+            "truncated": run.truncated,
+        }
 
 
 def build_workflow_services(

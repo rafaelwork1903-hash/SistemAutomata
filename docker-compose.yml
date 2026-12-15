@@ -39,6 +39,14 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-false}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-python:3.12-slim}
+      SANDBOX_CPU_LIMIT: ${SANDBOX_CPU_LIMIT:-1.0}
+      SANDBOX_MEMORY_LIMIT: ${SANDBOX_MEMORY_LIMIT:-512m}
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-120}
+      SANDBOX_NETWORK: ${SANDBOX_NETWORK:-none}
+      SANDBOX_MAX_OUTPUT_BYTES: ${SANDBOX_MAX_OUTPUT_BYTES:-65536}
     ports:
       - "${API_PORT:-8000}:8000"
     depends_on:
@@ -48,6 +56,11 @@ services:
         condition: service_healthy
     volumes:
       - ./backend:/app
+      # Para habilitar SANDBOX_ENABLED=true en Docker-out-of-Docker, montar opcionalmente:
+      # - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - default
+      - sandbox_isolated
 
   worker:
     build:
@@ -58,6 +71,14 @@ services:
     command: ["arq", "app.workers.arq_worker.WorkerSettings"]
     env_file:
       - .env
+    environment:
+      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-false}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-python:3.12-slim}
+      SANDBOX_CPU_LIMIT: ${SANDBOX_CPU_LIMIT:-1.0}
+      SANDBOX_MEMORY_LIMIT: ${SANDBOX_MEMORY_LIMIT:-512m}
+      SANDBOX_TIMEOUT_SECONDS: ${SANDBOX_TIMEOUT_SECONDS:-120}
+      SANDBOX_NETWORK: ${SANDBOX_NETWORK:-none}
+      SANDBOX_MAX_OUTPUT_BYTES: ${SANDBOX_MAX_OUTPUT_BYTES:-65536}
     depends_on:
       postgres:
         condition: service_healthy
@@ -65,6 +86,11 @@ services:
         condition: service_healthy
     volumes:
       - ./backend:/app
+      # Para habilitar SANDBOX_ENABLED=true en Docker-out-of-Docker, montar opcionalmente:
+      # - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - default
+      - sandbox_isolated
 
   web:
     build:
@@ -85,3 +111,9 @@ services:
 volumes:
   postgres_data:
   redis_data:
+
+networks:
+  default:
+  sandbox_isolated:
+    driver: bridge
+    internal: true

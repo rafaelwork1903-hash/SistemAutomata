@@ -15,6 +15,9 @@ import type {
   OAuthProvider,
   OAuthRefreshResult,
   OrganizationRead,
+  SandboxExecPayload,
+  SandboxRun,
+  SandboxRunList,
   Task,
   TaskList,
   TokenPair,
@@ -25,7 +28,7 @@ import type {
   WorkflowTemplate,
 } from "./types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 let accessToken: string | null = null;
 let refreshToken: string | null = null;
@@ -315,6 +318,21 @@ export const api = {
       `/api/v1/oauth/${provider}/${encodeURIComponent(integrationId)}/refresh`,
       { method: "POST" },
     ),
+
+  // ---------- Sandbox (Fase 2C) ----------
+  listSandboxRuns: (params?: Record<string, string>) => {
+    const qs = params ? `?${new URLSearchParams(params).toString()}` : "";
+    return request<SandboxRunList>(`/api/v1/sandbox/runs${qs}`);
+  },
+  execSandbox: (body: SandboxExecPayload) =>
+    request<SandboxRun>("/api/v1/sandbox/exec", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getSandboxRun: (runId: string) =>
+    request<SandboxRun>(`/api/v1/sandbox/runs/${encodeURIComponent(runId)}`),
+  deleteSandboxRun: (runId: string) =>
+    request<void>(`/api/v1/sandbox/runs/${encodeURIComponent(runId)}`, { method: "DELETE" }),
 };
 
 export { API_BASE };

@@ -36,6 +36,7 @@ from app.schemas.organization import (
     OrganizationRead,
     OrganizationUpdate,
 )
+from app.schemas.sandbox import SandboxExecRequest, SandboxRunList, SandboxRunRead
 from app.schemas.task import TaskCreate, TaskList, TaskRead, TaskUpdate
 from app.schemas.workflow import (
     NodePosition,
@@ -91,6 +92,9 @@ __all__ = [
     "PushSubscribeRequest",
     "RefreshRequest",
     "RegisterRequest",
+    "SandboxExecRequest",
+    "SandboxRunList",
+    "SandboxRunRead",
     "SendNotificationRequest",
     "TaskCreate",
     "TaskList",

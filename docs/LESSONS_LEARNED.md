@@ -177,3 +177,17 @@
   3. **Payloads Redis/JSON:** nunca pasar objetos `datetime` crudos a `json.dumps()`; usar epoch floats o `.isoformat()`, y cubrir la serialización en tests unitarios.
   4. **Helpers de compatibilidad:** verificar con `grep` que todo helper nuevo (como `extract_access_token`) esté realmente cableado en todos los puntos de consumo (`ConnectorContext.secret`, `decrypt_integration_secret`, `IntegrationRead`).
   5. **Frontend con endpoints `require_admin` en páginas compartidas:** nunca agrupar llamadas solo-admin dentro de `Promise.all` sin `.catch(() => [])`, o romperás la página para `MEMBER`/`VIEWER`. Usar `useRouter().replace(...)` + estado local al cerrar banners de query params.
+
+---
+
+## INC-015 — `FlatCompat` con `node_modules` aislado (Bun) y scripts en `/tmp` con `noexec` en el sandbox Docker (2026-12-15)
+
+- **Síntoma:**
+  1. En `frontend/`, `npm run lint` (`next lint`) fallaba con `Cannot find module 'eslint-plugin-react-hooks'` cuando las dependencias estaban instaladas con enlaces aislados (`.bun/`), ya que `@eslint/eslintrc` (`FlatCompat`) buscaba los plugins respecto a `baseDirectory` en lugar del directorio real de `eslint-config-next`.
+  2. En el sandbox Docker efímero, `--tmpfs /tmp:rw,noexec,nosuid` impide ejecutar binarios o scripts `GIT_ASKPASS` colocados dentro de `/tmp`.
+  3. Cuando `NODE_ENV` es `development` en la shell del contenedor al invocar `next build` manualmente, Next.js 15 falla prerenderizando `/_error` (`<Html> should not be imported outside of pages/_document`), y si `NEXT_PUBLIC_API_URL` apunta a un puerto ocupado por otro proceso de preview, el cliente navegador recibe errores CORS.
+- **Regla preventiva obligatoria:**
+  1. Configurar `resolvePluginsRelativeTo: path.dirname(require.resolve("eslint-config-next/package.json"))` en `FlatCompat` dentro de `frontend/eslint.config.mjs`.
+  2. No colocar ejecutables ni scripts `GIT_ASKPASS` dentro de `/tmp` (`noexec`); usar `git -c url.https://x-access-token:${GITHUB_TOKEN}@${SANDBOX_REPO_HOST}/.insteadOf=...` y un `/workspace` (`rw,nosuid,nodev`) dedicado para clonado y ejecución de pruebas.
+  3. Ejecutar `NODE_ENV=production npm run build` para compilaciones de producción locales y mantener el enrutamiento same-origin `/api/v1` cuando el contenedor se ejecute bajo el preview proxy de AI Studio (`CONTROL_PLANE_API_DIR`).
+
