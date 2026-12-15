@@ -13,6 +13,7 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 TOKEN_TYPE_ACCESS = "access"
 TOKEN_TYPE_REFRESH = "refresh"
+TOKEN_TYPE_OAUTH_STATE = "oauth_state"
 
 
 def hash_password(password: str) -> str:
@@ -67,6 +68,29 @@ def create_refresh_token(user_id: str) -> str:
     )
 
 
+def create_oauth_state_token(
+    user_id: str,
+    org_id: str,
+    provider: str,
+    nonce: str,
+    integration_name: str | None = None,
+    expires_delta: timedelta | None = None,
+) -> str:
+    """Short-lived, purpose-bound JWT used as anti-CSRF ``state`` for OAuth2 flows."""
+    delta = expires_delta or timedelta(seconds=settings.oauth_state_ttl_seconds)
+    return _create_token(
+        user_id,
+        TOKEN_TYPE_OAUTH_STATE,
+        delta,
+        {
+            "org_id": org_id,
+            "provider": provider,
+            "nonce": nonce,
+            "integration_name": integration_name,
+        },
+    )
+
+
 def decode_token(token: str, expected_type: str | None = None) -> dict[str, Any]:
     """Decode and validate a JWT; raises ``jwt.PyJWTError`` on failure."""
     payload = jwt.decode(
@@ -81,8 +105,10 @@ def decode_token(token: str, expected_type: str | None = None) -> dict[str, Any]
 
 __all__ = [
     "TOKEN_TYPE_ACCESS",
+    "TOKEN_TYPE_OAUTH_STATE",
     "TOKEN_TYPE_REFRESH",
     "create_access_token",
+    "create_oauth_state_token",
     "create_refresh_token",
     "decode_token",
     "hash_password",

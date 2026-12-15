@@ -57,6 +57,44 @@ make lint          # ruff + eslint
 - `JWT_SECRET_KEY`: usa ≥32 bytes en producción.
 - `OPENAI_API_KEY` / `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` / `OLLAMA_BASE_URL`: capa multi-LLM.
 
+### OAuth2 Flujos Completos (Fase 2B)
+
+El backend implementa flujos OAuth2 completos para **GitHub, Slack, Linear y Google/Gmail**:
+
+- **Estado anti-CSRF (`state`)** como JWT firmado (`purpose="oauth_state"`) con `org_id`, `user_id`, `provider`, `nonce`, `integration_name` y TTL configurable.
+- **Nonce único** almacenado en Redis (TTL) con fallback en memoria, consumido atómicamente (`GETDEL`) en callback para rechazar replays.
+- **Intercambio de código por tokens** vía `httpx.AsyncClient` con timeouts explícitos y manejo de errores HTTP/OAuth.
+- **Tokens cifrados en Vault (AES-256-GCM)** — nunca en texto plano en `config` ni en respuestas/logs.
+- **Metadatos no sensibles en `config`**: `auth_mode: "oauth2"`, `scopes`, `token_expires_at`, `oauth_account`.
+- **Refresh automático** para proveedores que lo soportan (`gmail`, `linear`, `slack`), re-cifrando el `secret_envelope` y preservando `refresh_token`.
+- **Compatibilidad hacia atrás**: helper `extract_access_token()` permite que conectores existentes sigan funcionando con PATs manuales o tokens OAuth2.
+
+Endpoints admin (`require_admin`):
+- `GET /api/v1/oauth/providers` — lista proveedores y su estado `configured`.
+- `GET /api/v1/oauth/{provider}/authorize` — devuelve `authorize_url` + `state` firmado.
+- `GET /api/v1/oauth/{provider}/callback` — callback público con validación de `state`, redirección a frontend o JSON.
+- `POST /api/v1/oauth/{provider}/{integration_id}/refresh` — refresca token y devuelve metadatos (sin tokens).
+
+Frontend (`/settings/integrations`):
+- Sección **"Conexión rápida OAuth2"** con botones por proveedor (deshabilitados si `configured === false`).
+- Banner de resultado (`oauth_status=connected|error`) al volver del callback.
+- Badge `OAuth2` y botón **"Renovar token"** en integraciones OAuth2 existentes.
+
+Configuración en `.env`:
+```bash
+OAUTH_REDIRECT_BASE_URL=http://localhost:8000
+FRONTEND_BASE_URL=http://localhost:3000
+OAUTH_STATE_TTL_SECONDS=600
+GITHUB_OAUTH_CLIENT_ID=
+GITHUB_OAUTH_CLIENT_SECRET=
+SLACK_OAUTH_CLIENT_ID=
+SLACK_OAUTH_CLIENT_SECRET=
+LINEAR_OAUTH_CLIENT_ID=
+LINEAR_OAUTH_CLIENT_SECRET=
+GOOGLE_OAUTH_CLIENT_ID=
+GOOGLE_OAUTH_CLIENT_SECRET=
+```
+
 ### Digest organizacional programado
 
 Un administrador habilita el digest enviando el objeto `digest` completo (el endpoint reemplaza su configuración anidada):

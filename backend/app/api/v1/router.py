@@ -10,6 +10,7 @@ from app.api.v1 import (
     events,
     integrations,
     notifications,
+    oauth,
     orgs,
     tasks,
     webhooks,
@@ -21,6 +22,7 @@ api_router = APIRouter(prefix="/api/v1")
 for module_router in (
     auth.router,
     orgs.router,
+    oauth.router,
     tasks.router,
     workflows.router,
     agents.router,

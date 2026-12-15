@@ -63,6 +63,23 @@ class Settings(BaseSettings):
     gmail_api_url: str = "https://gmail.googleapis.com"
     odoo_api_timeout_seconds: float = 30.0
 
+    # --- OAuth2 (flujos completos: GitHub, Slack, Linear, Google/Gmail) ---
+    oauth_redirect_base_url: str = "http://localhost:8000"
+    frontend_base_url: str = "http://localhost:3000"
+    oauth_state_ttl_seconds: int = 600
+
+    github_oauth_client_id: str = ""
+    github_oauth_client_secret: str = ""
+
+    slack_oauth_client_id: str = ""
+    slack_oauth_client_secret: str = ""
+
+    linear_oauth_client_id: str = ""
+    linear_oauth_client_secret: str = ""
+
+    google_oauth_client_id: str = ""
+    google_oauth_client_secret: str = ""
+
     # --- Watchdog ---
     watchdog_stale_minutes: int = 15
 
