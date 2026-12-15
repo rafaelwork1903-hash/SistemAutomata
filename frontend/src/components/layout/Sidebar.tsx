@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  Activity,
   LayoutDashboard,
   FileText,
   Workflow,
@@ -30,6 +31,7 @@ const primaryNav = [
 const settingsNav = [
   { href: "/settings/integrations", label: "Integraciones", icon: Plug },
   { href: "/settings/sandbox", label: "Sandbox", icon: Terminal },
+  { href: "/settings/observability", label: "Observabilidad", icon: Activity },
   { href: "/settings/org", label: "Organización", icon: Building2 },
   { href: "/settings/profile", label: "Perfil", icon: UserCircle },
 ];

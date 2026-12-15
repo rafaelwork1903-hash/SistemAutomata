@@ -23,7 +23,9 @@ from app.connectors import (
 )
 from app.core.config import settings
 from app.core.crypto import VaultError, decrypt_secret, extract_access_token
+from app.core.observability import metrics_registry
 from app.db.models import Integration, IntegrationStatus, Provider, SandboxStatus, Task
+from app.services.quota_service import QuotaService
 from app.services.sandbox_service import SandboxService
 
 logger = logging.getLogger(__name__)
@@ -366,6 +368,9 @@ class NodeExecutorRegistry:
     async def node_sandbox_exec(self, config: dict, context: dict) -> dict:
         """Execute commands (and optional HTTPS repo clone) inside an ephemeral sandbox."""
         session = self.services.extra["session"]
+        org_uuid = uuid.UUID(str(self.services.org_id))
+        await QuotaService(session, org_uuid).check_quota(org_uuid, "sandbox_runs")
+
         raw_commands = config.get("commands")
         if isinstance(raw_commands, str):
             commands = [str(_resolve_ref(raw_commands, context))]
@@ -384,7 +389,7 @@ class NodeExecutorRegistry:
             integration = (
                 await session.execute(
                     select(Integration).where(
-                        Integration.org_id == uuid.UUID(self.services.org_id),
+                        Integration.org_id == org_uuid,
                         Integration.provider == Provider.GITHUB.value,
                         Integration.status == IntegrationStatus.CONNECTED.value,
                     )
@@ -407,6 +412,7 @@ class NodeExecutorRegistry:
             github_token=github_token,
             timeout_seconds=timeout_seconds,
         )
+        metrics_registry.record_sandbox_run(run.status)
         return {
             "ok": run.status == SandboxStatus.SUCCEEDED.value,
             "run_id": str(run.id),

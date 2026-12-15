@@ -23,10 +23,12 @@ from app.ai.tool_executor import OrgToolExecutor
 from app.api.v1.dlq import default_processor_factory
 from app.api.v1.events import publish_event
 from app.core.config import settings
+from app.core.observability import metrics_registry
 from app.db.models import Membership, RunStatus, Workflow, WorkflowRun, WorkflowRunStep
 from app.db.session import tenant_session
 from app.services.digest_service import DigestService
 from app.services.notification_router import NotificationRouter
+from app.services.quota_service import extract_run_tokens
 from app.services.watchdog import Watchdog
 from app.services.webhook_dlq import WebhookDLQService
 from app.workflows.dag_engine import DAGEngine
@@ -96,6 +98,8 @@ async def agent_run_execute(
         )
         runtime = AgentRuntime(session, deps)
         run = await runtime.execute_run(run_id)
+        metrics_registry.record_agent_run(run.status)
+        metrics_registry.record_llm_tokens(extract_run_tokens(run.token_usage))
         return {"run_id": str(run.id), "status": run.status}
 
 
@@ -122,6 +126,8 @@ async def agent_resume(
         )
         runtime = AgentRuntime(session, deps)
         run = await runtime.resume_run(run_id, approved=approved, decision_note=note)
+        metrics_registry.record_agent_run(run.status)
+        metrics_registry.record_llm_tokens(extract_run_tokens(run.token_usage))
         return {"run_id": str(run.id), "status": run.status}
 
 

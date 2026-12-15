@@ -206,3 +206,21 @@
   3. **Nunca pushear directo a `main` ni sobrescribir `.env.example` con herramientas automáticas de preview** sin revisar `git diff .env.example` y pasar `cd backend && .venv/bin/ruff check .`.
   4. **Envolver `decrypt_secret(...)` con `except VaultError:`** cuando la credencial sea opcional (como el token GitHub en el sandbox).
 
+---
+
+## INC-017 — Bypass de cuotas (reactivación de flujos y rutas tool/DAG), contaminación de métricas Prometheus/SSE, `step=1000` en UI y push en rama equivocada en Fase 3A (2026-12-15)
+
+- **Síntoma:** Durante la auditoría de Fase 3A (`bfaf7e3`) y la revisión del push remoto (`f371171`) se detectaron 6 problemas reales:
+  1. **Push en rama ya mergeada con fuga de artefactos de preview:** el commit `f371171` (`"Aplly"`) se subió a `origin/feat/fase-2c-sandbox` (rama ya mergeada en PR #8) en lugar de `feat/fase-3a-observability-quotas`, colando de nuevo `package.json` raíz (con `"workspaces": ["frontend"]`, que rompe `npm ci` en CI por `INC-016`) y `metadata.json`, y omitiendo `.env.example`.
+  2. **Bypass de cuotas en 3 rutas:** `PATCH /api/v1/workflows/{id}` permitía reactivar un flujo deshabilitado (`is_active: false -> true`) sin comprobar `max_active_workflows`; y tanto `OrgToolExecutor._exec_sandbox` como `NodeExecutorRegistry.node_sandbox_exec` ejecutaban `SandboxService` sin validar `sandbox_runs` ni registrar métricas.
+  3. **Corrupción multi-tenant de gauge Prometheus y envenenamiento de latencia por SSE:** `GET /api/v1/observability/summary` sobrescribía el gauge global `sistemautomata_approvals_pending` con el conteo de una sola org (oscilando entre tenants en cada scrape); y `ObservabilityMiddleware` registraba la duración completa de conexiones SSE (`text/event-stream`) en `p50_ms`/`p95_ms`/`avg_ms`.
+  4. **`FastAPIInstrumentor` inoperante en `lifespan` y `month_window` con `datetime` naive:** `FastAPIInstrumentor.instrument_app(app)` se invocaba dentro de `lifespan` (cuando `app.middleware_stack` ya está congelado, lanzando `RuntimeError` silencioso si `OTEL_ENABLED=true`); además `month_window` aplicaba `.astimezone(UTC)` a `datetime` naive (asumiendo zona horaria local del servidor) y `OrgQuotasUpdate` aceptaba booleanos JSON (`true`/`false`) coaccionados a `1`/`0`.
+  5. **Bloqueo de validación HTML5 en UI y banner obsoleto:** en `/settings/observability`, `#quota-llm-tokens` tenía `step={1000}`, impidiendo guardar valores válidos no múltiplos de 1000 (ej. `500` o `1500`); y al cambiar de organización o pulsar "Actualizar" no se limpiaba el aviso de éxito previo.
+- **Regla preventiva obligatoria:**
+  1. **Verificar siempre la rama activa (`git branch --show-current`) y `git show --stat HEAD` antes de `git push` / abrir PR:** nunca reutilizar una rama ya mergeada ni subir `package.json` raíz, `metadata.json` o `bun.lock`.
+  2. **Cerrar todas las rutas de entrada de cuotas:** además de `POST` de creación, validar cuotas en transiciones de estado (`PATCH` `is_active: false -> true`), herramientas IA (`OrgToolExecutor`) y nodos DAG (`NodeExecutorRegistry`). Usar `StrictInt` en schemas Pydantic donde `0`/`1` no deba aceptar `false`/`true`.
+  3. **Métricas Prometheus en multi-tenancy:** nunca sobrescribir un gauge global con datos de un solo tenant (agregar por `org_id` en memoria sin exponer `org_id` como label) y excluir respuestas `text/event-stream` (SSE) de los histogramas/percentiles de latencia HTTP.
+  4. **Instrumentación ASGI/OTel:** inicializar `FastAPIInstrumentor.instrument_app(app)` solo cuando `app.middleware_stack is None` (antes de arrancar lifespan) e idempotentemente.
+  5. **Inputs numéricos en formularios:** usar `step={1}` para enteros arbitrarios `>= 0` y limpiar `notice` al recargar datos o cambiar de organización.
+
+

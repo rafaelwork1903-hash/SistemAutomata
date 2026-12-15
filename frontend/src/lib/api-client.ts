@@ -14,6 +14,9 @@ import type {
   OAuthAuthorizeResult,
   OAuthProvider,
   OAuthRefreshResult,
+  ObservabilitySummary,
+  OrgQuotas,
+  OrgQuotasUpdatePayload,
   OrganizationRead,
   SandboxExecPayload,
   SandboxRun,
@@ -333,6 +336,17 @@ export const api = {
     request<SandboxRun>(`/api/v1/sandbox/runs/${encodeURIComponent(runId)}`),
   deleteSandboxRun: (runId: string) =>
     request<void>(`/api/v1/sandbox/runs/${encodeURIComponent(runId)}`, { method: "DELETE" }),
+
+  // ---------- Observability & Quotas (Fase 3A) ----------
+  getObservabilitySummary: () =>
+    request<ObservabilitySummary>("/api/v1/observability/summary"),
+  getObservabilityQuotas: () =>
+    request<OrgQuotas>("/api/v1/observability/quotas"),
+  updateObservabilityQuotas: (body: OrgQuotasUpdatePayload) =>
+    request<OrgQuotas>("/api/v1/observability/quotas", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
 };
 
 export { API_BASE };

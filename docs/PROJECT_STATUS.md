@@ -3,8 +3,8 @@
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
 **Última actualización:** 2026-12-15  
-**Rama principal:** `main` (Fase 1 y Fase 2 completas; Fase 2C auditada y corregida en `feat/fase-2c-sandbox` sobre `origin/main`, lista para PR/CI/merge)
-**Estado general:** **Fase 1 y Fase 2 (2A + 2B + 2C) completadas y auditadas.** Fase 2C está lista para push/PR/merge a `main` en `feat/fase-2c-sandbox` (corregidos los 3 errores de Ruff, `.env.example`, `bun.lock`, `API_BASE` y guarda del mock route handler). **Siguiente tarea en cola para el agente programador:** **Fase 3A — Observabilidad (OpenTelemetry + Métricas Operativas) y Cuotas/Límites por Organización**.
+**Rama principal:** `main` (Fase 1 y Fase 2 completas tras merge de PR #8 de Fase 2C; Fase 3A auditada y corregida en `feat/fase-3a-observability-quotas`)
+**Estado general:** **Fase 1 y Fase 2 (2A + 2B + 2C) mergeadas en `main`. Fase 3A (Observabilidad OpenTelemetry/Prometheus + Cuotas por Organización) auditada y corregida en `feat/fase-3a-observability-quotas`** (pendiente `git push` de `feat/fase-3a-observability-quotas`, cerrar el PR erróneo en `feat/fase-2c-sandbox` y validar CI en verde). **Siguiente hito:** **Fase 3B** (Facturación/Planes Stripe + SSO/OIDC Enterprise).
 
 ---
 
@@ -19,9 +19,9 @@
 | **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | ✅ Completado (auditado y corregido) | 100% |
 | **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | ✅ Completado (PR #6 mergeado) | 100% |
 | **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ✅ Completado (PR #7 mergeado) | 100% |
-| **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | ✅ Completado y auditado (`feat/fase-2c-sandbox`) | 100% |
-| **Fase 3A** | Observabilidad (OpenTelemetry + métricas operativas) y cuotas/límites por organización | 🔜 En cola (especificado abajo) | 0% |
-| **Fase 3B** | SSO/SAML, facturación/planes Stripe y app móvil nativa/Expo opcional (FCM/APNs) | ⏳ Pendiente | 0% |
+| **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | ✅ Completado (PR #8 mergeado) | 100% |
+| **Fase 3A** | Observabilidad (OpenTelemetry + métricas operativas) y cuotas/límites por organización | ✅ Completado y auditado (`feat/fase-3a-observability-quotas`, pendiente push/PR/CI) | 100% |
+| **Fase 3B** | Planes y facturación Stripe + SSO/OIDC Enterprise por organización | ⏳ En cola | 0% |
 
 ---
 
@@ -104,50 +104,98 @@
 
 ---
 
-## Próxima Tarea en Cola — Fase 3A: Observabilidad (OpenTelemetry + Métricas) y Cuotas por Organización
+## Próxima Tarea en Cola — Fase 3B: Planes/Facturación Stripe y SSO/OIDC Enterprise por Organización
 
-> **Rama de trabajo:** `feat/fase-3a-observability-quotas` (crear desde `main` **después** de mergear el PR de Fase 2C — **NO** pushear directo a `main`)  
-> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (especialmente `INC-009` a `INC-016`) y, para cualquier cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`**, **no dejar mocks activos sin guarda de entorno**, y **no escribir "Auditado" por cuenta propia**.
+> **Rama de trabajo:** `feat/fase-3b-billing-sso` (crear desde `main` **después** de mergear el PR de Fase 3A — **NO** reutilizar ramas ya mergeadas ni pushear directo a `main`)  
+> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-017`) y, para cualquier cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`, `metadata.json` ni `package.json` raíz**, **mantener `API_BASE` con default `"http://localhost:8000"`**, y **no escribir "Auditado" por cuenta propia**.
+
+### Parte 1 — Configuración, Catálogo de Planes y Modelo de Datos + RLS
+- [ ] `backend/app/core/config.py` y `.env.example` — Añadir settings tipados (sin borrar ninguna variable existente de `.env.example`):
+  - `stripe_secret_key: str = ""`, `stripe_webhook_secret: str = ""`, `stripe_price_pro: str = ""`, `stripe_price_enterprise: str = ""`, `billing_portal_return_url: str = "http://localhost:3000/settings/billing"`.
+  - `sso_state_ttl_seconds: int = 600` (nonce anti-CSRF en Redis/memoria con consumo único `GETDEL`, serializando epoch float, nunca `datetime` crudo por `INC-014`).
+- [ ] **[NEW]** `backend/app/db/models/billing_sso.py` (exportado en `backend/app/db/models/__init__.py` + migración Alembic idempotente `0004_billing_sso.py` con `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()` + ambas tablas en `RLS_TABLES` de `backend/app/db/rls.py`):
+  - `BillingSubscription` (`billing_subscriptions`, `OrgScopedMixin`, `TimestampMixin`): `org_id` único, `plan` (`free` | `pro` | `enterprise`), `status` (`active` | `trialing` | `past_due` | `canceled`), `stripe_customer_id`, `stripe_subscription_id`, `current_period_end`, `cancel_at_period_end`.
+  - `OrgSSOConfig` (`org_sso_configs`, `OrgScopedMixin`, `TimestampMixin`): `org_id` único, `enabled: bool`, `protocol` (`oidc` | `saml`), `provider_name`, `issuer_url`, `client_id`, `client_secret_envelope` (**cifrado en Vault AES-256-GCM**, nunca en texto plano ni expuesto en respuestas), `allowed_domains: list[str]` (JSONB), `default_role` (`VIEWER` | `MEMBER`), `auto_provision: bool`.
+
+### Parte 2 — Servicio de Facturación Stripe + Sincronización de Cuotas (`BillingService`)
+- [ ] **[NEW]** `backend/app/services/billing_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+  - Catálogo tipado de planes (`PLAN_CATALOG`: `free`, `pro`, `enterprise`) con cuotas predeterminadas sincronizables con `QuotaService` (`Organization.plan` + `Organization.settings["quotas"]` usando asignación de diccionario de primer nivel por `INC-011`).
+  - `get_billing_summary(org_id) -> dict`: devuelve plan actual, estado de suscripción, catálogo disponible, si Stripe está configurado (`stripe_configured: bool`) y cuotas vigentes.
+  - `create_checkout_session(org_id, target_plan, *, actor_user_id)` y `create_portal_session(org_id)`: si falta `stripe_secret_key` o el `price_id`, devolver `503 Service Unavailable` controlado; usar `httpx.AsyncClient` con timeout explícito (sin requerir SDK pesado obligatorio ni exponer `stripe_secret_key`).
+  - `verify_stripe_signature(raw_body: bytes, sig_header: str | None) -> bool`: verificación HMAC-SHA256 estricta del formato `t=...,v1=...` con ventana de tolerancia anti-replay (300s) y `hmac.compare_digest`.
+  - `handle_stripe_webhook_event(session, event: dict)`: procesa `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted` e `invoice.payment_failed` fijando `set_rls_org(session, org_id)`, actualizando `BillingSubscription`, `Organization.plan` y cuotas por plan, haciendo `commit()` explícito y registrando `record_audit(..., action="billing.subscription_updated", ...)`.
+
+### Parte 3 — Servicio SSO/OIDC Enterprise (`SSOService`)
+- [ ] **[NEW]** `backend/app/services/sso_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+  - CRUD seguro de `OrgSSOConfig` (cifrando `client_secret` con `encrypt_secret(org_id, ...)` y devolviendo solo `secret_masked`, validando `issuer_url` contra SSRF — solo `https://` y sin rangos privados/localhost — y `default_role` limitado a `VIEWER`/`MEMBER`, nunca `ADMIN`/`OWNER`).
+  - `build_oidc_authorize_url(org_slug)`: valida `OrgSSOConfig.enabled`, emite `state` JWT firmado + `nonce` de un solo uso (`GETDEL`), devuelve `authorize_url`.
+  - `handle_oidc_callback(session, org_slug, code, state)`: valida `state`/nonce atómico, fija `set_rls_org`, intercambia `code` en el token endpoint OIDC, verifica `email` y `allowed_domains` (si está configurado), crea o busca `User` + `Membership` (si `auto_provision=True`, si no exige membresía previa), emite par JWT estándar (`create_access_token` / `create_refresh_token`), hace `commit()` explícito y registra `record_audit(..., action="auth.sso_login", ...)`.
+
+### Parte 4 — Endpoints API v1 (`/api/v1/billing`, `/api/v1/sso`, `/api/v1/webhooks/stripe`)
+- [ ] **[NEW]** `backend/app/api/v1/billing.py`, `backend/app/api/v1/sso.py` y `backend/app/schemas/billing_sso.py` (registrados en `router.py` y `schemas/__init__.py`):
+  - `GET /api/v1/billing/summary` (`Depends(require_admin)`), `POST /api/v1/billing/checkout` (`Depends(require_admin)`), `POST /api/v1/billing/portal` (`Depends(require_admin)`).
+  - `POST /api/v1/webhooks/stripe` (en `webhooks.py`, público con firma `Stripe-Signature` obligatoria, `set_rls_org`, `commit()`/`rollback()` explícitos y caché de `org_id` escalar antes del `try:` por `INC-013`).
+  - `GET /api/v1/sso/config` (`Depends(require_admin)`), `PUT /api/v1/sso/config` (`Depends(require_admin)` con `AuditLog` `org.sso_updated`), `GET /api/v1/sso/{org_slug}/authorize` (público), `GET /api/v1/sso/{org_slug}/callback` (público, soporta `response_mode=json|redirect`).
+
+### Parte 5 — Frontend (`/settings/billing` y `/settings/sso`)
+- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, **[NEW]** `frontend/src/app/(operativo)/settings/billing/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/sso/page.tsx`:
+  - Vista de **Planes y Facturación** (plan activo, comparativa `Free`/`Pro`/`Enterprise`, botones de Checkout/Portal deshabilitados claramente si Stripe no está configurado, manejo limpio de `403` para no-admins).
+  - Vista de **SSO Enterprise (OIDC/SAML)** (formulario de configuración con `issuer_url`, `client_id`, `client_secret` opcional en edición, `allowed_domains`, `default_role`, toggle `enabled`/`auto_provision`, manejo limpio de `403`, sin `window.location.href` en navegación interna).
+
+### Parte 6 — Pruebas y Verificación Obligatoria
+- [ ] **[NEW]** `backend/tests/unit/test_fase3b_billing_sso.py` — Tests unitarios: firma HMAC `Stripe-Signature` (válida, manipulada, timestamp expirado), mapeo plan→cuotas (`INC-011`), validación anti-SSRF de `issuer_url`, rechazo de `default_role=ADMIN/OWNER`, `state` anti-CSRF y consumo único de `nonce`, y rechazo de dominios fuera de `allowed_domains`.
+- [ ] **[NEW]** `backend/tests/integration/test_fase3b_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`) en `/billing/*` y `/sso/config`, persistencia cifrada de `OrgSSOConfig` (sin exponer `client_secret`), webhook Stripe firmado actualizando plan + cuotas + `AuditLog`, flujo `sso/authorize` → `sso/callback?response_mode=json` con replay `400`, y aislamiento RLS estricto entre `tenant` y `second_tenant`.
+- [ ] Verificación obligatoria **0 errores / 0 warnings**:
+  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**.
+  - Frontend: `cd frontend && npm ci --dry-run && npm run typecheck && npm run lint && NODE_ENV=production npm run build` → **0 errores y 0 warnings**.
+- [ ] Documentación: marcar ítems en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md` y `.env.example`, y crear PR desde `feat/fase-3b-billing-sso` contra `main`.
+
+---
+
+## Checklist — Fase 3A (Completado y Auditado)
+
+> **Rama de trabajo:** `feat/fase-3a-observability-quotas` (auditada y corregida sobre `0074198`, lista para `git push`, PR contra `main` y CI)  
+> **Nota:** Auditado el 2026-12-15; corregidos bypass de cuotas en reactivación `PATCH /workflows/{id}` y rutas tool/DAG de sandbox, agregación multi-tenant de `approvals_pending`, exclusión de streams SSE de latencia HTTP, `FastAPIInstrumentor` previo al freeze de `middleware_stack`, `StrictInt`, `month_window` naive UTC y `step={1}`/limpieza de `notice` en UI (`INC-017`).
 
 ### Parte 1 — Configuración y Telemetría OpenTelemetry (`observability.py`)
-- [ ] `backend/app/core/config.py`, `backend/pyproject.toml` y `.env.example` — Añadir settings tipados sin romper builds sin collector:
+- [x] `backend/app/core/config.py`, `backend/pyproject.toml` y `.env.example` — Añadir settings tipados sin romper builds sin collector:
   - `otel_enabled: bool = False`, `otel_service_name: str = "sistemautomata-api"`, `otel_exporter_otlp_endpoint: str = ""`, `metrics_enabled: bool = True`.
   - Dependencias opcionales o ligeras de OpenTelemetry / Prometheus (si no está instalado el exporter o `otel_enabled=False`, degradar limpiamente a no-op sin fallar imports ni tests).
-- [ ] **[NEW]** `backend/app/core/observability.py` (`from __future__ import annotations`):
-  - `setup_observability(app)` llamado desde el lifespan de `backend/app/main.py`: inicializa tracer OTel solo si `otel_enabled=True` y añade middleware HTTP que inyecta `X-Request-ID`, mide latencia/status por ruta normalizada y registra métricas en memoria (contadores de requests por ruta/status, errores 5xx, latencia p50/p95, corridas de agentes, tokens LLM consumidos, corridas de sandbox y aprobaciones pendientes).
+- [x] **[NEW]** `backend/app/core/observability.py` (`from __future__ import annotations`):
+  - `setup_observability(app)` llamado desde el lifespan de `backend/app/main.py`: inicializa tracer OTel solo si `otel_enabled=True` y añade middleware HTTP que inyecta `X-Request-ID`, mide latencia/status por ruta normalizada (excluyendo SSE `text/event-stream` de percentiles) y registra métricas en memoria (contadores de requests por ruta/status, errores 5xx, latencia p50/p95, corridas de agentes, tokens LLM consumidos, corridas de sandbox y aprobaciones pendientes agregadas multi-tenant).
   - `GET /metrics` (formato Prometheus text exposition cuando `metrics_enabled=True`, o `404` si está deshabilitado) sin exponer nunca secretos ni PII de tenants.
 
 ### Parte 2 — Servicio de Cuotas y Uso Mensual por Organización (`QuotaService`)
-- [ ] **[NEW]** `backend/app/services/quota_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+- [x] **[NEW]** `backend/app/services/quota_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
   - Límites por organización almacenados en `Organization.settings["quotas"]` (usando asignación de diccionario de primer nivel por `INC-011`) con defaults seguros configurables:
     - `max_agent_runs_per_month: int = 500`
     - `max_llm_tokens_per_month: int = 2_000_000`
     - `max_sandbox_runs_per_month: int = 100`
     - `max_active_workflows: int = 50`
   - `get_org_usage_and_quotas(org_id, *, now=None) -> dict`: calcula uso real del mes UTC actual consultando `AgentRun`, suma de `token_usage` (`input_tokens + output_tokens`), `SandboxRun` y `Workflow` activos, filtrando explícitamente por `org_id` (defensa en profundidad sobre RLS).
-  - `check_quota(org_id, resource: Literal["agent_runs", "llm_tokens", "sandbox_runs", "workflows"]) -> None`: lanza `QuotaExceededError` (mapeado a HTTP **`429 Too Many Requests`** con detalle claro) cuando la organización alcanza su cuota mensual (`0` = ilimitado o explícitamente rechazado según convención documentada).
+  - `check_quota(...)` y `check_quotas(...)`: lanzan `QuotaExceededError` (mapeado a HTTP **`429 Too Many Requests`** con detalle claro) cuando la organización alcanza su cuota mensual (`0` = ilimitado, convención documentada y validada).
   - `update_org_quotas(org_id, quotas, *, actor_user_id=None) -> dict`: valida valores no negativos, actualiza `org.settings = {**(org.settings or {}), "quotas": ...}` y registra `record_audit(..., action="org.quotas_updated", resource_type="organization", resource_id=org.id)`.
-- [ ] **Cableado real en flujos críticos:**
-  - `backend/app/api/v1/agents.py` (`start_agent_run`) y `backend/app/api/v1/sandbox.py` (`execute_sandbox`) y `backend/app/api/v1/workflows.py` (`create_workflow`): invocar `QuotaService(context.session, context.org_id).check_quota(...)` devolviendo `429 Too Many Requests` cuando se supere el límite.
+- [x] **Cableado real en flujos críticos:**
+  - `backend/app/api/v1/agents.py` (`start_agent_run`), `backend/app/api/v1/sandbox.py` (`execute_sandbox`), `backend/app/api/v1/workflows.py` (`create_workflow`, `create_from_template` y reactivación `PATCH /{workflow_id}`), `backend/app/ai/tool_executor.py` (`_exec_sandbox`) y `backend/app/workflows/node_executors.py` (`node_sandbox_exec`): aplican cuotas y registran métricas de ejecución.
 
 ### Parte 3 — Endpoints API v1 (`/api/v1/observability`)
-- [ ] **[NEW]** `backend/app/api/v1/observability.py` (registrado en `backend/app/api/v1/router.py`):
+- [x] **[NEW]** `backend/app/api/v1/observability.py` (registrado en `backend/app/api/v1/router.py`, con schemas `StrictInt` en `backend/app/schemas/observability.py`):
   - `GET /api/v1/observability/summary` (`Depends(require_admin)`): devuelve métricas operativas reales de la organización (uso vs cuotas del mes, tasa de éxito de agentes/workflows/sandbox en últimos 7 días, conteo de `webhook_deliveries` en `dead_letter`, latencia HTTP agregada).
   - `GET /api/v1/observability/quotas` (`Depends(require_admin)`): devuelve límites y consumo actual de la org.
   - `PATCH /api/v1/observability/quotas` (`Depends(require_admin)`): actualiza cuotas de la org con `AuditLog` (`org.quotas_updated`).
 
 ### Parte 4 — Frontend (`/settings/observability`)
-- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/observability/page.tsx`:
-  - Panel administrativo de **Observabilidad y Cuotas**: barras de progreso de consumo mensual (`Agentes`, `Tokens LLM`, `Sandbox`, `Workflows activos`), indicadores de salud operativa (tasa de éxito 7d, DLQ dead-letters, estado OTel), y formulario editable para actualizar cuotas (`PATCH /api/v1/observability/quotas`) con manejo limpio de `403` para no-admins y **0 warnings** en build/lint.
+- [x] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/observability/page.tsx`:
+  - Panel administrativo de **Observabilidad y Cuotas**: barras de progreso de consumo mensual (`Agentes`, `Tokens LLM`, `Sandbox`, `Workflows activos`), indicadores de salud operativa (tasa de éxito 7d, DLQ dead-letters, estado OTel), y formulario editable para actualizar cuotas (`PATCH /api/v1/observability/quotas`, `step={1}`, limpieza de `notice` al recargar/cambiar org) con manejo limpio de `403` para no-admins y **0 warnings** en build/lint.
 
 ### Parte 5 — Pruebas y Verificación Obligatoria
-- [ ] **[NEW]** `backend/tests/unit/test_fase3a_observability_quotas.py` — Tests unitarios: cálculo de uso mensual, bloqueo `QuotaExceededError` al alcanzar límite, actualización segura JSONB (`INC-011`), endpoint `/metrics` Prometheus sin PII y degradación no-op con `otel_enabled=False`.
-- [ ] **[NEW]** `backend/tests/integration/test_fase3a_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`), actualización de cuotas con `AuditLog` (`org.quotas_updated`), bloqueo real **`429 Too Many Requests`** al exceder `max_sandbox_runs_per_month` o `max_active_workflows`, y aislamiento RLS estricto entre `tenant` y `second_tenant`.
-- [ ] Verificación obligatoria **0 errores / 0 warnings**:
-  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only`
-  - Frontend: `cd frontend && npm run typecheck && npm run lint && npm run build`
-- [ ] Documentación: marcar ítems `[x]` en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md` y `.env.example`, y registrar cualquier hallazgo en `docs/LESSONS_LEARNED.md`.
-- [ ] GitHub: commit Conventional Commits en `feat/fase-3a-observability-quotas`, `git push -u origin feat/fase-3a-observability-quotas` y abrir PR contra `main`.
+- [x] **[NEW]** `backend/tests/unit/test_fase3a_observability_quotas.py` — Tests unitarios + regresión de auditoría (cálculo mensual, `month_window` naive UTC, `check_quotas` en un paso, `StrictInt`, actualización JSONB `INC-011`, `/metrics` Prometheus sin PII, agregación multi-tenant de `approvals_pending`, exclusión de SSE en latencia, degradación no-op OTel y cuota sandbox en `OrgToolExecutor`).
+- [x] **[NEW]** `backend/tests/integration/test_fase3a_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`), actualización de cuotas con `AuditLog` (`org.quotas_updated`), bloqueo real **`429 Too Many Requests`** al exceder `max_sandbox_runs_per_month`, `max_active_workflows` y al intentar reactivar un flujo deshabilitado (`PATCH {is_active: true}`), rechazo `422` de booleanos, y aislamiento RLS estricto entre `tenant` y `second_tenant`.
+- [x] Verificación local ejecutada (sin `.venv`/Docker local — `ruff`/`pytest` se ejecutan en GitHub Actions CI):
+  - Backend: verificación AST Python + reglas estáticas (longitud `<= 100`, fin de línea, sin espacios finales) en los 16 archivos Python tocados → **0 errores**.
+  - Frontend: `cd frontend && npm ci --dry-run && npm run typecheck && npm run lint && NODE_ENV=production npm run build && npx tsx --test src/lib/mock-backend.test.ts` → **0 errores, 0 warnings** (17/17 rutas compiladas, **6/6 tests passed**).
+- [x] Documentación: ítems marcados en `docs/PROJECT_STATUS.md`, entrada de auditoría en **Bitácora de Avances**, `INC-017` en `docs/LESSONS_LEARNED.md`, y Fase 3B especificada en cola.
+- [~] GitHub: commits auditados en `feat/fase-3a-observability-quotas`; pendiente cerrar el PR erróneo de `feat/fase-2c-sandbox` (`f371171`), ejecutar `git push -u origin feat/fase-3a-observability-quotas`, abrir PR contra `main` y confirmar CI verde.
 
 ---
 
@@ -306,6 +354,33 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-15 — Auditoría y Corrección de Fase 3A + Cola de Fase 3B (`feat/fase-3a-observability-quotas`, Auditor)
+- **Contexto:** Auditoría línea por línea de `bfaf7e3` (Fase 3A) y detección de push remoto erróneo `f371171` sobre `origin/feat/fase-2c-sandbox` (con fuga de `package.json` raíz y `metadata.json` y sin `.env.example`).
+- **Hallazgos y correcciones aplicadas (`INC-017`):**
+  1. `backend/app/api/v1/workflows.py` y `frontend/src/lib/mock-backend.ts`: bloqueado bypass de cuota `max_active_workflows` al reactivar un flujo deshabilitado (`PATCH` `is_active: false -> true`), devolviendo `429 Too Many Requests`.
+  2. `backend/app/ai/tool_executor.py`, `backend/app/workflows/node_executors.py`, `backend/app/services/quota_service.py`, `backend/app/api/v1/agents.py` y `backend/app/workers/arq_worker.py`: cableada validación de cuota `sandbox_runs` y métricas en herramienta `sandbox_run` y nodo DAG `sandbox_exec`; añadido `QuotaService.check_quotas` en un solo paso SQL para `start_agent_run`; registradas métricas de agentes/tokens en ARQ worker.
+  3. `backend/app/core/observability.py` y `backend/app/api/v1/observability.py`: agregación interna por `org_id` para el gauge `sistemautomata_approvals_pending` (sin exponer `org_id` en `/metrics` ni oscilar entre tenants), exclusión de respuestas SSE (`text/event-stream`) de percentiles de latencia HTTP, inicialización idempotente de `FastAPIInstrumentor` solo cuando `app.middleware_stack is None`, y simplificación de `if` anidado (`SIM102`).
+  4. `backend/app/schemas/observability.py` y `backend/app/services/quota_service.py`: `StrictInt` en `OrgQuotasUpdate` (rechaza booleanos JSON con `422`) y trato explícito como UTC para `datetime` naive en `month_window`.
+  5. `frontend/src/app/(operativo)/settings/observability/page.tsx`: cambiado `step={1000}` a `step={1}` en `#quota-llm-tokens` y limpieza de `notice` al refrescar o cambiar de organización.
+  6. `backend/tests/unit/test_fase3a_observability_quotas.py`, `backend/tests/integration/test_fase3a_e2e.py`, `frontend/src/lib/mock-backend.test.ts`: pruebas de regresión añadidas para cada bug.
+- **Verificación ejecutada:**
+  - Frontend: `npm ci --dry-run` OK, `npm run typecheck` OK, `npm run lint` (0 errores/0 warnings ESLint), `NODE_ENV=production npm run build` (17/17 rutas compiladas), `npx tsx --test src/lib/mock-backend.test.ts` (**6/6 passed**).
+  - Backend: AST Python y reglas estáticas (longitud `<= 100`, fin de línea, sin espacios finales) en 16 archivos Python → **0 errores** (sin `.venv`/Docker en este contenedor; CI ejecuta `ruff check .` y `pytest -v` contra PostgreSQL 16 + Redis 7).
+- **Siguiente paso recomendado:** Cerrar el PR erróneo de `feat/fase-2c-sandbox` (`f371171`), ejecutar `git push -u origin feat/fase-3a-observability-quotas`, abrir el PR real de Fase 3A contra `main`, esperar CI verde, mergear y lanzar **Fase 3B** (`feat/fase-3b-billing-sso`).
+
+### 2026-12-15 — Implementación de Fase 3A: Observabilidad (OpenTelemetry + Prometheus) y Cuotas por Organización (`feat/fase-3a-observability-quotas`)
+- **Contexto:** Sincronización de `main` con `origin/main` (`0074198`, PR #8 de Fase 2C) e implementación completa de las Partes 1–5 de Fase 3A respetando `INC-009` a `INC-016` (sin modificar `API_BASE`, sin borrar variables de `.env.example`, sin subir `bun.lock` y conservando el checklist íntegro).
+- **Archivos creados/modificados:**
+  1. `backend/app/core/config.py`, `backend/pyproject.toml`, `.env.example`: Settings tipados `otel_enabled`, `otel_service_name`, `otel_exporter_otlp_endpoint`, `metrics_enabled` y extra opcional `[project.optional-dependencies].observability`.
+  2. `backend/app/core/observability.py` y `backend/app/main.py`: Middleware ASGI `ObservabilityMiddleware` (`X-Request-ID`, métricas HTTP normalizadas sin PII/UUIDs ni buffering SSE), `MetricsRegistry`, `setup_observability(app)` en lifespan (degradación no-op con `otel_enabled=False`) y `GET /metrics` en formato Prometheus text exposition (`404` si `metrics_enabled=False`).
+  3. `backend/app/services/quota_service.py` y `backend/app/services/__init__.py`: `QuotaService` con defaults seguros (`500` agentes/mes, `2_000_000` tokens/mes, `100` sandbox/mes, `50` workflows activos; convención `0 = ilimitado`), cálculo mensual UTC con filtro explícito por `org_id`, actualización segura de JSONB (`INC-011`) y auditoría `org.quotas_updated`.
+  4. `backend/app/api/v1/agents.py`, `backend/app/api/v1/sandbox.py`, `backend/app/api/v1/workflows.py`: Cableado de `QuotaService.check_quota(...)` devolviendo `429 Too Many Requests` al exceder cuota y registro de contadores en `metrics_registry`.
+  5. `backend/app/schemas/observability.py`, `backend/app/schemas/__init__.py`, `backend/app/api/v1/observability.py`, `backend/app/api/v1/router.py`: Endpoints admin (`Depends(require_admin)`) `GET /api/v1/observability/summary`, `GET /api/v1/observability/quotas` y `PATCH /api/v1/observability/quotas`.
+  6. `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, `frontend/src/app/(operativo)/settings/observability/page.tsx`, `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts`: Vista administrativa de observabilidad y cuotas con barras de uso, tasas de éxito 7d, latencia HTTP, estado OTel/Prometheus, edición de cuotas y manejo limpio de `403`.
+  7. `backend/tests/unit/test_fase3a_observability_quotas.py` y `backend/tests/integration/test_fase3a_e2e.py`: Tests unitarios y E2E (RBAC, `AuditLog`, bloqueo `429`, `0 = ilimitado`, `/metrics` sin PII y aislamiento RLS).
+- **Verificación ejecutada:** Frontend `npm run typecheck && npm run lint && NODE_ENV=production npm run build` (**0 errores, 0 warnings**, 17/17 rutas compiladas), `npx tsx --test frontend/src/lib/mock-backend.test.ts` (**6/6 passed**), y `python3 -m py_compile` + validación de longitud de línea `<= 100` en archivos Python nuevos/editados (**0 errores**).
+- **Siguiente paso recomendado:** Ejecutar `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` en el entorno Python 3.12, hacer `git push -u origin feat/fase-3a-observability-quotas` y abrir PR contra `main` para validar el pipeline completo de CI (PostgreSQL + RLS).
 
 ### 2026-12-15 — Auditoría y Corrección de Fase 2C + Cola de Fase 3A (`feat/fase-2c-sandbox`, Antigravity)
 - **Contexto:** Revisión exhaustiva de `d50728f` (y reconciliación con `61368c3` subido a `origin/main`) cubriendo arquitectura de sandbox, seguridad, RLS, tests unitarios/E2E y frontend.

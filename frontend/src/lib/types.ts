@@ -390,3 +390,77 @@ export const ROLE_LABELS: Record<Role, string> = {
   ADMIN: "Administrador",
   OWNER: "Propietario",
 };
+
+export interface QuotaLimits {
+  max_agent_runs_per_month: number;
+  max_llm_tokens_per_month: number;
+  max_sandbox_runs_per_month: number;
+  max_active_workflows: number;
+}
+
+export interface QuotaUsage {
+  agent_runs: number;
+  llm_tokens: number;
+  sandbox_runs: number;
+  workflows: number;
+}
+
+export interface QuotaUtilization {
+  agent_runs: number;
+  llm_tokens: number;
+  sandbox_runs: number;
+  workflows: number;
+}
+
+export interface OrgQuotas {
+  org_id: string;
+  period: string;
+  period_start: string;
+  period_end: string;
+  quotas: QuotaLimits;
+  usage: QuotaUsage;
+  utilization: QuotaUtilization;
+  unlimited_convention: string;
+}
+
+export interface OrgQuotasUpdatePayload {
+  max_agent_runs_per_month?: number;
+  max_llm_tokens_per_month?: number;
+  max_sandbox_runs_per_month?: number;
+  max_active_workflows?: number;
+}
+
+export interface WindowSuccessRate {
+  total: number;
+  succeeded: number;
+  failed: number;
+  success_rate_pct: number;
+}
+
+export interface HttpMetricsSummary {
+  total_requests: number;
+  errors_5xx: number;
+  p50_ms: number;
+  p95_ms: number;
+  avg_ms: number;
+}
+
+export interface TelemetryStatus {
+  otel_enabled: boolean;
+  otel_active: boolean;
+  otel_service_name: string;
+  metrics_enabled: boolean;
+}
+
+export interface ObservabilitySummary {
+  org_id: string;
+  window_days: number;
+  quotas: OrgQuotas;
+  agent_runs_7d: WindowSuccessRate;
+  workflow_runs_7d: WindowSuccessRate;
+  sandbox_runs_7d: WindowSuccessRate;
+  webhook_dlq_dead_letters: number;
+  approvals_pending: number;
+  http_metrics: HttpMetricsSummary;
+  telemetry: TelemetryStatus;
+}

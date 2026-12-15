@@ -11,8 +11,11 @@ import type {
   MembershipDetailed,
   NotificationRead,
   OAuthProvider,
+  ObservabilitySummary,
+  OrgQuotas,
   OrganizationRead,
   Provider,
+  QuotaLimits,
   Role,
   SandboxRun,
   SandboxStatus,
@@ -22,6 +25,7 @@ import type {
   TokenPair,
   ToolSpec,
   UserRead,
+  WindowSuccessRate,
   Workflow,
   WorkflowDefinition,
   WorkflowRun,
@@ -549,6 +553,120 @@ function asObj(val: unknown): Record<string, unknown> {
   return {};
 }
 
+const DEFAULT_MOCK_QUOTAS: QuotaLimits = {
+  max_agent_runs_per_month: 500,
+  max_llm_tokens_per_month: 2_000_000,
+  max_sandbox_runs_per_month: 100,
+  max_active_workflows: 50,
+};
+
+function resolveOrgQuotas(org: OrganizationRead | undefined): QuotaLimits {
+  const raw = asObj(org?.settings?.quotas);
+  const pick = (key: keyof QuotaLimits): number => {
+    const val = raw[key];
+    return typeof val === "number" && Number.isInteger(val) && val >= 0
+      ? val
+      : DEFAULT_MOCK_QUOTAS[key];
+  };
+  return {
+    max_agent_runs_per_month: pick("max_agent_runs_per_month"),
+    max_llm_tokens_per_month: pick("max_llm_tokens_per_month"),
+    max_sandbox_runs_per_month: pick("max_sandbox_runs_per_month"),
+    max_active_workflows: pick("max_active_workflows"),
+  };
+}
+
+function buildOrgQuotas(store: MockBackendStore, orgId: string): OrgQuotas {
+  const now = new Date();
+  const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  const startIso = periodStart.toISOString();
+  const endIso = periodEnd.toISOString();
+  const period = `${periodStart.getUTCFullYear()}-${String(periodStart.getUTCMonth() + 1).padStart(2, "0")}`;
+
+  const org = store.organizations.get(orgId);
+  const quotas = resolveOrgQuotas(org);
+
+  const monthAgentRuns = [...store.agentRuns.values()].filter(
+    (r) => r.org_id === orgId && r.created_at >= startIso && r.created_at < endIso,
+  );
+  const llmTokens = monthAgentRuns.reduce((sum, run) => {
+    const usage = run.token_usage ?? {};
+    const input = typeof usage.input_tokens === "number" ? Math.max(0, usage.input_tokens) : 0;
+    const output = typeof usage.output_tokens === "number" ? Math.max(0, usage.output_tokens) : 0;
+    return sum + input + output;
+  }, 0);
+  const sandboxRuns = [...store.sandboxRuns.values()].filter(
+    (r) => r.org_id === orgId && r.created_at >= startIso && r.created_at < endIso,
+  ).length;
+  const activeWorkflows = [...store.workflows.values()].filter(
+    (w) => w.org_id === orgId && w.is_active,
+  ).length;
+
+  const usage = {
+    agent_runs: monthAgentRuns.length,
+    llm_tokens: llmTokens,
+    sandbox_runs: sandboxRuns,
+    workflows: activeWorkflows,
+  };
+  const pct = (used: number, limit: number) =>
+    limit > 0 ? Math.round((used / limit) * 1000) / 10 : 0;
+
+  return {
+    org_id: orgId,
+    period,
+    period_start: startIso,
+    period_end: endIso,
+    quotas,
+    usage,
+    utilization: {
+      agent_runs: pct(usage.agent_runs, quotas.max_agent_runs_per_month),
+      llm_tokens: pct(usage.llm_tokens, quotas.max_llm_tokens_per_month),
+      sandbox_runs: pct(usage.sandbox_runs, quotas.max_sandbox_runs_per_month),
+      workflows: pct(usage.workflows, quotas.max_active_workflows),
+    },
+    unlimited_convention: "0 = unlimited",
+  };
+}
+
+function checkMockQuota(
+  store: MockBackendStore,
+  orgId: string,
+  resource: "agent_runs" | "llm_tokens" | "sandbox_runs" | "workflows",
+): ApiDispatchResponse | null {
+  const data = buildOrgQuotas(store, orgId);
+  const limitMap = {
+    agent_runs: data.quotas.max_agent_runs_per_month,
+    llm_tokens: data.quotas.max_llm_tokens_per_month,
+    sandbox_runs: data.quotas.max_sandbox_runs_per_month,
+    workflows: data.quotas.max_active_workflows,
+  };
+  const limit = limitMap[resource];
+  const used = data.usage[resource];
+  if (limit > 0 && used >= limit) {
+    return {
+      status: 429,
+      body: {
+        detail: `Monthly quota exceeded for ${resource}: ${used}/${limit} (update org quotas to increase)`,
+      },
+    };
+  }
+  return null;
+}
+
+function summarizeRate(statuses: string[], failedSet: string[]): WindowSuccessRate {
+  const total = statuses.length;
+  const succeeded = statuses.filter((s) => s === "succeeded").length;
+  const failed = statuses.filter((s) => failedSet.includes(s)).length;
+  const completed = succeeded + failed;
+  return {
+    total,
+    succeeded,
+    failed,
+    success_rate_pct: completed > 0 ? Math.round((succeeded / completed) * 1000) / 10 : 0,
+  };
+}
+
 export function dispatchApiRequest(
   store: MockBackendStore,
   req: ApiDispatchRequest,
@@ -941,6 +1059,8 @@ export function dispatchApiRequest(
     if (seg[1] === "from-template" && seg[2] && method === "POST") {
       const tpl = WORKFLOW_TEMPLATES.find((t) => t.key === seg[2]);
       if (!tpl) return { status: 404, body: { detail: "Plantilla no encontrada." } };
+      const quotaErr = checkMockQuota(store, orgId, "workflows");
+      if (quotaErr) return quotaErr;
       const ts = nowIso();
       const wf: Workflow = {
         id: makeId(),
@@ -975,6 +1095,8 @@ export function dispatchApiRequest(
     }
 
     if (seg.length === 1 && method === "POST") {
+      const quotaErr = checkMockQuota(store, orgId, "workflows");
+      if (quotaErr) return quotaErr;
       const name = String(body.name ?? "").trim() || "Flujo nuevo";
       const def = asObj(body.definition);
       const nodes = Array.isArray(def.nodes) ? def.nodes : [];
@@ -1008,6 +1130,10 @@ export function dispatchApiRequest(
 
     if (seg.length === 2 && method === "GET") return { status: 200, body: wf };
     if (seg.length === 2 && method === "PATCH") {
+      if (body.is_active === true && !wf.is_active) {
+        const quotaErr = checkMockQuota(store, orgId, "workflows");
+        if (quotaErr) return quotaErr;
+      }
       if (typeof body.name === "string" && body.name.trim()) wf.name = body.name.trim();
       if (typeof body.description === "string") wf.description = body.description;
       if (typeof body.is_active === "boolean") wf.is_active = body.is_active;
@@ -1096,6 +1222,9 @@ export function dispatchApiRequest(
       }
 
       if (seg.length === 2 && method === "POST") {
+        const agentQuotaErr =
+          checkMockQuota(store, orgId, "agent_runs") ?? checkMockQuota(store, orgId, "llm_tokens");
+        if (agentQuotaErr) return agentQuotaErr;
         const taskId = String(body.task_id ?? "");
         const task = store.tasks.get(taskId);
         if (!task || task.org_id !== orgId) {
@@ -1483,6 +1612,8 @@ export function dispatchApiRequest(
     }
 
     if (seg[1] === "exec" && seg.length === 2 && method === "POST") {
+      const sandboxQuotaErr = checkMockQuota(store, orgId, "sandbox_runs");
+      if (sandboxQuotaErr) return sandboxQuotaErr;
       const commands = Array.isArray(body.commands)
         ? body.commands.map((c) => String(c).trim()).filter(Boolean)
         : [];
@@ -1549,6 +1680,100 @@ export function dispatchApiRequest(
     }
 
     return { status: 404, body: { detail: "Ruta de sandbox no encontrada." } };
+  }
+
+  // ---------------- OBSERVABILITY & QUOTAS (FASE 3A) ----------------
+  if (resource === "observability") {
+    const membership = [...store.memberships.values()].find(
+      (m) => m.org_id === orgId && m.user_id === session.userId,
+    );
+    const role = membership?.role ?? "VIEWER";
+    if (role !== "OWNER" && role !== "ADMIN") {
+      return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+    }
+
+    if (seg[1] === "quotas" && seg.length === 2) {
+      if (method === "GET") {
+        return { status: 200, body: buildOrgQuotas(store, orgId) };
+      }
+      if (method === "PATCH") {
+        const org = store.organizations.get(orgId);
+        if (!org) return { status: 404, body: { detail: "Organization not found" } };
+        const allowedKeys: (keyof QuotaLimits)[] = [
+          "max_agent_runs_per_month",
+          "max_llm_tokens_per_month",
+          "max_sandbox_runs_per_month",
+          "max_active_workflows",
+        ];
+        const current = resolveOrgQuotas(org);
+        const next: QuotaLimits = { ...current };
+        let updatedCount = 0;
+        for (const [key, val] of Object.entries(body)) {
+          if (!allowedKeys.includes(key as keyof QuotaLimits)) {
+            return { status: 422, body: { detail: `Unsupported quota key: ${key}` } };
+          }
+          if (typeof val !== "number" || !Number.isInteger(val) || val < 0) {
+            return {
+              status: 400,
+              body: { detail: `Quota '${key}' must be an integer >= 0 (0 = unlimited)` },
+            };
+          }
+          next[key as keyof QuotaLimits] = val;
+          updatedCount += 1;
+        }
+        if (updatedCount === 0) {
+          return { status: 400, body: { detail: "Provide at least one quota field to update" } };
+        }
+        org.settings = { ...(org.settings ?? {}), quotas: next };
+        return { status: 200, body: buildOrgQuotas(store, orgId) };
+      }
+    }
+
+    if (seg[1] === "summary" && seg.length === 2 && method === "GET") {
+      const cutoffIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+      const agentStatuses = [...store.agentRuns.values()]
+        .filter((r) => r.org_id === orgId && r.created_at >= cutoffIso)
+        .map((r) => r.status);
+      const orgWorkflowIds = new Set(
+        [...store.workflows.values()].filter((w) => w.org_id === orgId).map((w) => w.id),
+      );
+      const workflowStatuses = [...store.workflowRuns.values()]
+        .filter((r) => orgWorkflowIds.has(r.workflow_id) && r.created_at >= cutoffIso)
+        .map((r) => r.status);
+      const sandboxStatuses = [...store.sandboxRuns.values()]
+        .filter((r) => r.org_id === orgId && r.created_at >= cutoffIso)
+        .map((r) => r.status);
+      const approvalsPending = [...store.approvals.values()].filter(
+        (a) => a.org_id === orgId && a.status === "pending",
+      ).length;
+
+      const summary: ObservabilitySummary = {
+        org_id: orgId,
+        window_days: 7,
+        quotas: buildOrgQuotas(store, orgId),
+        agent_runs_7d: summarizeRate(agentStatuses, ["failed"]),
+        workflow_runs_7d: summarizeRate(workflowStatuses, ["failed"]),
+        sandbox_runs_7d: summarizeRate(sandboxStatuses, ["failed", "timed_out"]),
+        webhook_dlq_dead_letters: 0,
+        approvals_pending: approvalsPending,
+        http_metrics: {
+          total_requests: 128,
+          errors_5xx: 0,
+          p50_ms: 14.2,
+          p95_ms: 42.8,
+          avg_ms: 19.6,
+        },
+        telemetry: {
+          otel_enabled: false,
+          otel_active: false,
+          otel_service_name: "sistemautomata-api",
+          metrics_enabled: true,
+        },
+      };
+      return { status: 200, body: summary };
+    }
+
+    return { status: 404, body: { detail: "Ruta de observabilidad no encontrada." } };
   }
 
   return { status: 404, body: { detail: `Endpoint /api/v1/${seg.join("/")} no encontrado.` } };

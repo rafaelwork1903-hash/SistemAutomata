@@ -119,6 +119,26 @@ SANDBOX_NETWORK=none
 SANDBOX_MAX_OUTPUT_BYTES=65536
 ```
 
+### Observabilidad y Cuotas por Organización (Fase 3A)
+
+La plataforma incluye telemetría opcional con **OpenTelemetry**, exportación de métricas **Prometheus** (`/metrics`) y cuotas mensuales configurables por organización:
+
+- **Telemetría y `/metrics`:** middleware ASGI (`ObservabilityMiddleware`) que inyecta `X-Request-ID`, mide latencia HTTP (`p50`/`p95`/`avg`) y conteos por ruta normalizada sin exponer PII, UUIDs de tenants ni secretos. Cuando `OTEL_ENABLED=false` (default) o no se instala el extra `.[observability]`, el tracer degrada limpiamente a no-op; si `METRICS_ENABLED=false`, `GET /metrics` responde `404`.
+- **Cuotas por organización (`Organization.settings["quotas"]`):** límites mensuales en ventana UTC con defaults seguros (`max_agent_runs_per_month=500`, `max_llm_tokens_per_month=2_000_000`, `max_sandbox_runs_per_month=100`, `max_active_workflows=50`; convención `0 = ilimitado`). Al alcanzar un límite, `POST /api/v1/agents/runs`, `POST /api/v1/sandbox/exec`, `POST /api/v1/workflows` y `POST /api/v1/workflows/from-template/{key}` responden **`429 Too Many Requests`**.
+- **Endpoints admin (`require_admin`):**
+  - `GET /api/v1/observability/summary` — resumen operativo de 7 días (tasas de éxito de agentes, flujos y sandbox, DLQ dead-letters, aprobaciones pendientes, latencia HTTP, estado OTel y uso vs cuotas).
+  - `GET /api/v1/observability/quotas` — límites configurados y consumo actual del mes UTC.
+  - `PATCH /api/v1/observability/quotas` — actualización validada de cuotas con registro en `audit_logs` (`org.quotas_updated`).
+- **Frontend (`/settings/observability`):** panel administrativo con barras de consumo mensual, tasas de éxito 7d, latencia HTTP y editor de límites por organización.
+
+Configuración en `.env`:
+```bash
+OTEL_ENABLED=false
+OTEL_SERVICE_NAME=sistemautomata-api
+OTEL_EXPORTER_OTLP_ENDPOINT=
+METRICS_ENABLED=true
+```
+
 ### Digest organizacional programado
 
 Un administrador habilita el digest enviando el objeto `digest` completo (el endpoint reemplaza su configuración anidada):

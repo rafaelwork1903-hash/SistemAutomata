@@ -9,8 +9,10 @@ from sqlalchemy import select
 
 from app.api.deps import TenantContext, require_admin
 from app.core.crypto import VaultError, decrypt_secret, extract_access_token
+from app.core.observability import metrics_registry
 from app.db.models import Integration, IntegrationStatus, Provider
 from app.schemas.sandbox import SandboxExecRequest, SandboxRunList, SandboxRunRead
+from app.services.quota_service import QuotaExceededError, QuotaService
 from app.services.sandbox_service import (
     SandboxError,
     SandboxRunNotFound,
@@ -68,6 +70,15 @@ async def execute_sandbox(
     context: TenantContext = Depends(require_admin),
 ) -> SandboxRunRead:
     """Execute commands (and optional HTTPS repo clone) inside an ephemeral Docker sandbox."""
+    try:
+        await QuotaService(context.session, context.org_id).check_quota(
+            context.org_id, "sandbox_runs"
+        )
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+        ) from exc
+
     github_token: str | None = None
     if payload.repo_url and payload.use_github_token:
         github_token = await _resolve_org_github_token(context)
@@ -93,6 +104,7 @@ async def execute_sandbox(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)
         ) from exc
+    metrics_registry.record_sandbox_run(run.status)
     return SandboxRunRead.model_validate(run)
 
 

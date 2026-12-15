@@ -20,6 +20,7 @@ from app.connectors import (
     get_connector,
 )
 from app.core.crypto import VaultError, decrypt_secret, extract_access_token
+from app.core.observability import metrics_registry
 from app.db.models import (
     ActorType,
     Integration,
@@ -31,6 +32,7 @@ from app.db.models import (
 )
 from app.services.audit_service import record_audit
 from app.services.notification_router import NotificationRouter
+from app.services.quota_service import QuotaExceededError, QuotaService
 from app.services.sandbox_service import SandboxError, SandboxService
 
 logger = logging.getLogger(__name__)
@@ -360,6 +362,13 @@ class OrgToolExecutor:
         return token or None
 
     async def _exec_sandbox(self, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            await QuotaService(self.session, self.org_id).check_quota(
+                self.org_id, "sandbox_runs"
+            )
+        except QuotaExceededError as exc:
+            return {"ok": False, "error": str(exc)}
+
         repo_url = args.get("repo_url")
         use_token = bool(args.get("use_github_token", True))
         github_token: str | None = None
@@ -381,6 +390,7 @@ class OrgToolExecutor:
             )
         except SandboxError as exc:
             return {"ok": False, "error": str(exc)}
+        metrics_registry.record_sandbox_run(run.status)
         return {
             "ok": run.status == SandboxStatus.SUCCEEDED.value,
             "run_id": str(run.id),
