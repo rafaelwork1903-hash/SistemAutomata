@@ -171,7 +171,10 @@ class NotificationRouter:
 
     async def _push(self, user: User, title: str, body: str, data: dict[str, Any]) -> str | None:
         result = await self.session.execute(
-            select(PushSubscription).where(PushSubscription.user_id == user.id)
+            select(PushSubscription).where(
+                PushSubscription.org_id == uuid.UUID(self.org_id),
+                PushSubscription.user_id == user.id,
+            )
         )
         subscriptions = list(result.scalars())
         if not subscriptions:

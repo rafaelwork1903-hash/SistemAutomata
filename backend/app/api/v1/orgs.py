@@ -2,7 +2,7 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 
 from app.api.deps import TenantContext, get_tenant_context, require_admin, require_member
@@ -17,6 +17,7 @@ from app.schemas import (
     OrganizationRead,
     OrganizationUpdate,
 )
+from app.services.digest_service import DigestService
 
 router = APIRouter(prefix="/orgs", tags=["organizations"])
 
@@ -70,6 +71,24 @@ async def update_organization(
         if value is not None:
             setattr(org, field, value)
     return OrganizationRead.model_validate(org)
+
+
+@router.post("/digest/send", response_model=dict, status_code=status.HTTP_202_ACCEPTED)
+async def send_org_digest(
+    window_hours: int = Query(default=24, ge=1, le=168),
+    channels: list[str] | None = Query(default=None),
+    context: TenantContext = Depends(require_admin),
+) -> dict:
+    """Build and send an operational digest to this organization's admins."""
+    service = DigestService(context.session, context.org_id)
+    try:
+        return await service.send_org_digest(
+            channels=channels,
+            window_hours=window_hours,
+            actor_user_id=context.user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get("/members", response_model=list[MembershipDetailed])

@@ -124,3 +124,18 @@
   3. **Verificar RBAC en cada endpoint nuevo:** si un endpoint es administrativo (como `/webhooks/dlq` o `/orgs/digest/send`), confirmar que la firma usa `Depends(require_admin)` — nunca `get_tenant_context`.
   4. **Verificar contratos de replay y persistencia DLQ:** guardar siempre el payload real sanitizado, ejecutar `await session.commit()` después de capturar el fallo y compartir una única función de replay (`replay_webhook_delivery`) con firmas verificadas.
   5. **No marcar una tarea como terminada hasta completar el 100% del checklist** (incluyendo tests y actualización de `docs/PROJECT_STATUS.md`).
+
+---
+
+## INC-011 — JSONB anidado, filtros RLS y timestamps aproximados en digests (2026-12-14)
+
+- **Síntoma:** Al implementar los digests de Fase 2A aparecieron tres trampas no obvias:
+  1. `Organization.settings` es `JSONB` plano, sin `MutableDict`; mutar `org.settings["digest"]["last_sent_at"]` en memoria puede no persistir el cambio.
+  2. `PATCH /api/v1/orgs/current` hace merge superficial de `settings`, por lo que enviar `{"digest": {...}}` reemplaza toda la configuración previa de `digest` y no conserva `enabled`, `frequency` o `channels` no incluidos.
+  3. Las métricas de estado no tienen timestamp específico de transición (`blocked_at`, `dead_lettered_at`); `updated_at` solo es una aproximación y puede cambiar por ediciones ajenas al estado.
+- **Causa raíz:** SQLAlchemy no rastrea mutaciones anidadas de `JSONB` sin un tipo mutable; el DTO de organización permite cualquier subestructura JSON; y los modelos de estado existentes carecen de eventos de transición auditables.
+- **Regla preventiva obligatoria:**
+  1. Para actualizar configuración JSONB anidada, copiar el subobjeto, modificar la copia y **asignar un nuevo diccionario de primer nivel** (`org.settings = {**org.settings, "digest": updated}`), nunca mutar el dict anidado in situ.
+  2. Al enviar `settings.digest` mediante API, incluir siempre el objeto anidado completo y documentar que el merge es superficial.
+  3. En consultas sobre tablas RLS, añadir siempre `org_id` explícito además del contexto de sesión (se corrigió el filtro de `PushSubscription` para incluir `org_id`).
+  4. Para métricas sin timestamp de transición, documentar y probar que `updated_at` es una aproximación; no presentarlas como eventos exactos.

@@ -5,6 +5,8 @@ Jobs (enqueued by the API or the approval service):
 * ``agent_resume``       — continue a run paused on the HITL gate
 * ``workflow_run_execute`` — execute a workflow run
 * ``watchdog_sweep``     — periodic stale-run reaper (cron)
+* ``webhook_dlq_sweep``  — retry due webhook deliveries (cron)
+* ``digest_sweep``       — send due organization digests (cron)
 """
 
 import logging
@@ -18,12 +20,15 @@ from sqlalchemy import select
 
 from app.ai.agent_runtime import AgentRuntime, RuntimeDeps
 from app.ai.tool_executor import OrgToolExecutor
+from app.api.v1.dlq import default_processor_factory
 from app.api.v1.events import publish_event
 from app.core.config import settings
 from app.db.models import Membership, RunStatus, Workflow, WorkflowRun, WorkflowRunStep
 from app.db.session import tenant_session
+from app.services.digest_service import DigestService
 from app.services.notification_router import NotificationRouter
 from app.services.watchdog import Watchdog
+from app.services.webhook_dlq import WebhookDLQService
 from app.workflows.dag_engine import DAGEngine
 from app.workflows.node_executors import NodeExecutorRegistry, build_workflow_services
 
@@ -179,6 +184,16 @@ async def watchdog_sweep(ctx: dict[str, Any]) -> dict[str, Any]:
     return await Watchdog.sweep()
 
 
+async def webhook_dlq_sweep(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Retry due webhook deliveries across every active organization."""
+    return await WebhookDLQService.process_due_retries(default_processor_factory)
+
+
+async def digest_sweep(ctx: dict[str, Any]) -> dict[str, int]:
+    """Send organization digests whose daily/weekly schedule is due."""
+    return await DigestService.run_scheduled_sweep()
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     logger.info("ARQ worker starting (redis=%s)", settings.redis_url)
 
@@ -190,11 +205,25 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     """ARQ configuration (referenced by docker-compose command)."""
 
-    functions: ClassVar[list] = [agent_run_execute, agent_resume, workflow_run_execute, watchdog_sweep]
+    functions: ClassVar[list] = [
+        agent_run_execute,
+        agent_resume,
+        workflow_run_execute,
+        watchdog_sweep,
+        webhook_dlq_sweep,
+        digest_sweep,
+    ]
     cron_jobs: ClassVar[list] = [
         cron(watchdog_sweep, minute={0, 10, 20, 30, 40, 50}, run_at_startup=False),
+        cron(
+            webhook_dlq_sweep,
+            minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
+            run_at_startup=False,
+        ),
+        cron(digest_sweep, minute={0}, run_at_startup=False),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
+    timezone = "UTC"
     on_startup = startup
     on_shutdown = shutdown
     max_jobs = 10
@@ -222,7 +251,9 @@ __all__ = [
     "WorkerSettings",
     "agent_resume",
     "agent_run_execute",
+    "digest_sweep",
     "enqueue_job",
     "watchdog_sweep",
+    "webhook_dlq_sweep",
     "workflow_run_execute",
 ]

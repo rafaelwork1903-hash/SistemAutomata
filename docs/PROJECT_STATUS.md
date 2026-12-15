@@ -3,8 +3,8 @@
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
 **Última actualización:** 2026-12-14  
-**Rama principal:** `main` (PR #5 de Hito 1C PR B mergeado en `d11dfda`; commit `a34ef58` de Fase 2A Partes 1–2 rescatado y auditado en `feat/fase-2a-dlq-digests`)  
-**Estado general:** **Fase 1 completada y mergeada**. **Fase 2A al 50%:** Partes 1 y 2 (modelo `WebhookDelivery`, migración `0002`, RLS, `WebhookDLQService`, endpoints `require_admin` y replay real) auditadas y corregidas. **Siguiente tarea activa en cola:** **Cierre de Fase 2A (Partes 3 y 4: Digests Programados, ARQ Crons y Pruebas)** en rama `feat/fase-2a-dlq-digests`.
+**Rama principal:** `main` (PR #5 de Hito 1C PR B mergeado en `d11dfda`; cierre completo de Fase 2A implementado en `feat/fase-2a-dlq-digests`, pendiente de PR/CI)
+**Estado general:** **Fase 1 completada y mergeada**. **Fase 2A al 100% en la rama de feature:** Partes 1–4 auditadas, con modelo `WebhookDelivery`, RLS, DLQ/replay, `DigestService`, crons ARQ, endpoint administrativo y suites unitarias/integración. **Siguiente paso:** mergear el PR de Fase 2A tras CI verde e iniciar **Fase 2B (OAuth2)**.
 
 ---
 
@@ -17,7 +17,7 @@
 | **Hito 1B** | App Web Next.js 15, creador de tareas Humano/IA, aprobaciones, PWA Web Push y editor visual React Flow | ✅ Completado (auditado) | 100% |
 | **Hito 1C (PR A)** | Backend operativo E2E: `OrgToolExecutor` real + MCP, `RiskLevel`, webhooks Slack/GitHub, SSE, `AuditLog`, CI | ✅ Completado (PR #4 mergeado) | 100% |
 | **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | ✅ Completado (auditado y corregido) | 100% |
-| **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | 🔧 En progreso (Partes 1–2 listas; faltan Partes 3–4) | 50% |
+| **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | ✅ Completado en `feat/fase-2a-dlq-digests` (pendiente PR/CI) | 100% |
 | **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ⏳ Pendiente | 0% |
 | **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | ⏳ Pendiente | 0% |
 | **Fase 3** | App móvil nativa/Expo opcional (FCM/APNs), SSO/SAML, facturación y OpenTelemetry | ⏳ Pendiente | 0% |
@@ -118,24 +118,25 @@
 - [x] `backend/app/api/v1/webhooks.py` — Captura DLQ con payload real + `commit()` tras fallo interno, sanitización de cabeceras, `_verify_github_signature` restaurado y helper único `replay_webhook_delivery(session, org_id, delivery)`.
 - [x] `backend/app/api/v1/dlq.py` (registrado en `router.py`) — `GET /api/v1/webhooks/dlq`, `POST /api/v1/webhooks/dlq/{delivery_id}/retry`, `DELETE /api/v1/webhooks/dlq/{delivery_id}` protegidos con **`Depends(require_admin)`** + `default_processor_factory(session, org_id)` reutilizable desde ARQ.
 
-### Parte 3 — Digests y Reportes Programados (ARQ Cron) — ⏳ PENDIENTE
-- [ ] **[NEW]** `backend/app/services/digest_service.py` (`from __future__ import annotations`):
+### Parte 3 — Digests y Reportes Programados (ARQ Cron) — ✅ COMPLETADO
+- [x] **[NEW]** `backend/app/services/digest_service.py` (`from __future__ import annotations`):
   - `DigestService(session, org_id)`:
     - `build_org_digest(window_hours: int = 24) -> dict`: agrega métricas reales de la organización en la ventana (`tasks_created`, `tasks_completed`, `tasks_blocked`, `agent_runs_succeeded`, `agent_runs_failed`, `approvals_pending`, `webhook_dead_letters`) filtrando explícitamente por `org_id` y genera resumen legible (opcionalmente enriquecido vía `LLMRouter` si hay API key configurada, con fallback determinista en texto claro sin LLM).
     - `send_org_digest(channels=None, window_hours=24, actor_user_id=None)`: despacha el digest a todos los `OWNER`/`ADMIN` de la org vía `NotificationRouter` (canales de `org.settings.get("digest", {}).get("channels", ["in_app", "email", "slack"])`), registra `record_audit(..., action="digest.sent", resource_type="organization", resource_id=org.id)` y actualiza `org.settings = {**org.settings, "digest": {**(org.settings.get("digest") or {}), "last_sent_at": now.isoformat()}}`.
   - `DigestService.run_scheduled_sweep(now=None)`: itera organizaciones activas con `org.settings.get("digest", {}).get("enabled") is True` y verifica si corresponde enviar según `frequency` (`"daily"` ≥ 24h / `"weekly"` ≥ 168h) y `last_sent_at` (en `tenant_session(org_id)` por cada org).
-- [ ] `backend/app/workers/arq_worker.py` — Registrar jobs:
+- [x] `backend/app/workers/arq_worker.py` — Registrar jobs:
   - `webhook_dlq_sweep(ctx)` llamando a `WebhookDLQService.process_due_retries(default_processor_factory)` (importado de `app.api.v1.dlq`) con cron cada 5 minutos (`minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55}`).
   - `digest_sweep(ctx)` llamando a `DigestService.run_scheduled_sweep()` con cron cada hora (`minute={0}`).
   - Añadir ambos a `WorkerSettings.functions`, `WorkerSettings.cron_jobs` y `__all__`.
-- [ ] `backend/app/api/v1/orgs.py` — Añadir endpoint `POST /api/v1/orgs/digest/send` (`Depends(require_admin)`, `window_hours: int = Query(default=24, ge=1, le=168)`, `channels: list[str] | None = Query(default=None)`) llamando a `DigestService(context.session, context.org_id).send_org_digest(...)`.
+- [x] `backend/app/api/v1/orgs.py` — Añadir endpoint `POST /api/v1/orgs/digest/send` (`Depends(require_admin)`, `window_hours: int = Query(default=24, ge=1, le=168)`, `channels: list[str] | None = Query(default=None)`) llamando a `DigestService(context.session, context.org_id).send_org_digest(...)`.
+- **Semántica de ventana:** `tasks_created`, `tasks_completed` y resultados de agente usan sus timestamps de evento; `tasks_blocked` y `webhook_dead_letters` usan `updated_at`, mientras `approvals_pending` usa `coalesce(requested_at, created_at)`. Los tres últimos son aproximaciones porque el modelo no tiene un timestamp dedicado de transición (ver `INC-011`).
 
-### Parte 4 — Pruebas y Verificación Obligatoria — ⏳ PENDIENTE
-- [ ] **[NEW]** `backend/tests/unit/test_fase2a_dlq_digest.py` — Tests unitarios para `next_retry_delay` (backoff exponencial 60 → 120 → 240 → ... tope 3600), transición a `dead_letter` al agotar `max_attempts`, `replay_webhook_delivery` / `_safe_headers`, armado determinista del digest sin LLM y programación `daily`/`weekly` (`run_scheduled_sweep`).
-- [ ] **[NEW]** `backend/tests/integration/test_fase2a_e2e.py` — Tests de integración contra PostgreSQL + RLS: aislamiento multi-tenant de `webhook_deliveries` entre `tenant` y `second_tenant`, RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`/`202`/`204`) en `/api/v1/webhooks/dlq`, captura real en DLQ + reintento manual con `AuditLog` y `POST /api/v1/orgs/digest/send` (verificando `require_admin` y `AuditLog`).
-- [ ] Verificación Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**.
-- [ ] Documentación: marcar estos ítems `[x]` en `docs/PROJECT_STATUS.md`, subir entrada a **Bitácora de Avances**, actualizar `docs/LESSONS_LEARNED.md` si aplica.
-- [ ] GitHub: commit Conventional Commits en `feat/fase-2a-dlq-digests`, `git push -u origin feat/fase-2a-dlq-digests`, abrir PR contra `main` y confirmar GitHub Actions CI en verde.
+### Parte 4 — Pruebas y Verificación Obligatoria — ✅ COMPLETADO
+- [x] **[NEW]** `backend/tests/unit/test_fase2a_dlq_digest.py` — Tests unitarios para `next_retry_delay` (backoff exponencial 60 → 120 → 240 → ... tope 3600), transición a `dead_letter` al agotar `max_attempts`, éxito del reintento, `replay_webhook_delivery` / `_safe_headers`, armado determinista del digest sin LLM, validación de canales y programación `daily`/`weekly` (`run_scheduled_sweep`).
+- [x] **[NEW]** `backend/tests/integration/test_fase2a_e2e.py` — Tests de integración contra PostgreSQL + RLS: aislamiento multi-tenant de `webhook_deliveries` entre `tenant` y `second_tenant`, RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`/`202`/`204`) en `/api/v1/webhooks/dlq`, captura real en DLQ + reintento manual con `AuditLog` y `POST /api/v1/orgs/digest/send` (verificando `require_admin` y `AuditLog`).
+- [x] Verificación Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**: Ruff **0 errores**, unitarias **81 passed**, integración **31 tests coleccionados**. La ejecución real de integración/RLS requiere PostgreSQL 16 (no disponible en el host local) y queda cubierta por GitHub Actions CI.
+- [x] Documentación: marcar estos ítems `[x]` en `docs/PROJECT_STATUS.md`, subir entrada a **Bitácora de Avances**, actualizar `docs/LESSONS_LEARNED.md` (`INC-011`) y documentar el nuevo endpoint/cron en `README.md`.
+- [~] GitHub: commit Conventional Commits en `feat/fase-2a-dlq-digests`, `git push -u origin feat/fase-2a-dlq-digests`, abrir PR contra `main` y confirmar GitHub Actions CI en verde — **pendiente de push/PR/CI en esta entrega**.
 
 ---
 
@@ -153,6 +154,18 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-14 — Cierre de Fase 2A: Digests, ARQ Crons y Pruebas (`feat/fase-2a-dlq-digests`, DeepSeek Harness / lead)
+- **Contexto:** Completadas las Partes 3 y 4 de la cola de Fase 2A sobre el commit de rescate `ba06b4d`, sin modificar ni pushear `main`.
+- **Implementación:**
+  1. `backend/app/services/digest_service.py` (nuevo): `DigestService.build_org_digest`, envío a `OWNER`/`ADMIN`, auditoría `digest.sent`, actualización JSONB de `last_sent_at`, enriquecimiento opcional por `LLMRouter` con fallback determinista y sweep `daily`/`weekly` en sesiones RLS por organización.
+  2. `backend/app/workers/arq_worker.py`: jobs `webhook_dlq_sweep` (cada 5 minutos) y `digest_sweep` (cada hora), registrados en `functions`/`cron_jobs`, zona horaria explícita UTC y exportados en `__all__`.
+  3. `backend/app/api/v1/orgs.py`: `POST /api/v1/orgs/digest/send` protegido con `Depends(require_admin)`, ventana 1–168 horas y validación de canales.
+  4. `backend/app/services/notification_router.py`: filtro defensivo explícito por `org_id` al resolver suscripciones push.
+- **Pruebas:** `backend/tests/unit/test_fase2a_dlq_digest.py` (nuevo, 15 casos) y `backend/tests/integration/test_fase2a_e2e.py` (nuevo, 4 casos E2E/RLS). Verificación local: `ruff check .` (**0 errores**), `pytest tests/unit -v` (**81 passed**) y `pytest tests/integration --collect-only` (**31 tests**). La ejecución de integración contra PostgreSQL 16 no fue posible en este host porque `127.0.0.1:5433` no está disponible; CI ejecuta esa suite con PostgreSQL + Redis reales.
+- **Documentación:** `docs/PROJECT_STATUS.md` actualizado; `docs/LESSONS_LEARNED.md` incorpora `INC-011` (JSONB anidado, filtros RLS y timestamps aproximados); `README.md` documenta DLQ, digests, crons y configuración del digest.
+- **Rama/commit:** `feat/fase-2a-dlq-digests`; commit de implementación `feat(backend): complete Fase 2A digests and DLQ closure` (SHA pendiente de crear en esta entrega).
+- **Siguiente paso recomendado:** crear el commit, hacer `git push -u origin feat/fase-2a-dlq-digests`, abrir PR contra `main` y confirmar los **31 tests de integración/RLS** en GitHub Actions antes del merge.
 
 ### 2026-12-14 — Auditoría y Rescate de Fase 2A Partes 1–2 (`feat/fase-2a-dlq-digests`, Antigravity)
 - **Contexto:** Revisión del commit `a34ef58` (`"webhook"`), que subió Partes 1 y 2 de Fase 2A directo a `origin/main` sin pasar `ruff`/`pytest` y dejó sin implementar Partes 3 y 4.
