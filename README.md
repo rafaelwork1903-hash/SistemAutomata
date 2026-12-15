@@ -1,6 +1,6 @@
 # SistemAutomata
 
-Plataforma **SaaS multi-empresa** de automatización operativa, notificaciones multicanal y orquestación de flujos de trabajo con agentes IA controlados por contrato en **Linear**.
+Plataforma **SaaS multi-empresa** de automatización operativa, notificaciones multicanal y orquestación de flujos de trabajo con agentes IA controlados por contrato en **Linear**. Testeo
 
 ## Capacidades Principales
 
