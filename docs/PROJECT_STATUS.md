@@ -249,20 +249,24 @@
 
 ## Bitácora de Avances (Delivery Log)
 
-### 2026-12-15 — Cierre de Fase 2B: Flujos OAuth2 Completos (`feat/fase-2b-oauth2`, DeepSeek Harness / lead)
-- **Contexto:** Implementación completa de flujos OAuth2 para GitHub, Slack, Linear y Google/Gmail sobre la rama `feat/fase-2b-oauth2`, creada desde `main` actualizado (incluye Fase 2A mergeada).
+### 2026-12-15 — Cierre de Fase 2B: Flujos OAuth2 Completos (`feat/fase-2b-oauth2`, `a25486f`, DeepSeek Harness / lead)
+- **Contexto:** Implementación inicial de flujos OAuth2 para GitHub, Slack, Linear y Google/Gmail sobre `feat/fase-2b-oauth2`.
 - **Implementación:**
   1. `backend/app/core/config.py` + `.env.example`: Settings OAuth2 (4 proveedores, redirect URLs, state TTL, client IDs/secrets).
   2. `backend/app/core/security.py`: Nuevo `TOKEN_TYPE_OAUTH_STATE` y `create_oauth_state_token()` para JWT firmados con `org_id`, `user_id`, `provider`, `nonce`, `integration_name`, `exp`.
-  3. `backend/app/services/oauth_service.py` (nuevo): `OAuthService` con catálogo de proveedores, `build_authorize_url()`, `handle_callback()` (validación state, intercambio code→tokens, upsert Integration con tokens cifrados en Vault, auditoría `integration.oauth_connected`), `refresh_integration_token()` (refresh automático, re-cifrado, auditoría `integration.oauth_refreshed`), `extract_access_token()` (compatibilidad PAT/OAuth2).
-  4. `backend/app/api/v1/oauth.py` + `router.py`: Endpoints `GET /providers`, `GET /{provider}/authorize`, `GET /{provider}/callback` (público, valida state, soporta `response_mode=redirect|json`), `POST /{provider}/{id}/refresh` (admin).
+  3. `backend/app/services/oauth_service.py` (nuevo): `OAuthService` con catálogo de proveedores, `build_authorize_url()`, `handle_callback()`, `refresh_integration_token()`, `extract_access_token()`.
+  4. `backend/app/api/v1/oauth.py` + `router.py`: Endpoints `GET /providers`, `GET /{provider}/authorize`, `GET /{provider}/callback`, `POST /{provider}/{id}/refresh`.
   5. `backend/app/services/__init__.py`: Exporta `OAuthService`, `OAUTH_PROVIDERS`.
-  5. `frontend/src/lib/types.ts` + `api-client.ts`: Tipos `OAuthProvider`, `OAuthAuthorizeResult`, `OAuthRefreshResult`; métodos `listOAuthProviders()`, `getOAuthAuthorizeUrl()`, `refreshOAuthIntegration()`.
-  6. `frontend/src/app/(operativo)/settings/integrations/page.tsx`: Banner de estado OAuth (`oauth_status`), sección "Conexión rápida OAuth2" con botones por proveedor (deshabilitados si `!configured`), badge `OAuth2` y botón "Renovar token" en tabla.
-- **Pruebas:** `backend/tests/unit/test_fase2b_oauth.py` (20 tests: state token roundtrip, catálogo proveedores, extract_access_token, authorize_url, handle_callback con validaciones, refresh token). Verificación local: `ruff check .` (**0 errores**), `pytest tests/unit -v` (**101 passed**), `pytest tests/integration --collect-only` (**31 tests**). Frontend: `npm run typecheck && npm run lint && npm run build` → **0 errores y 0 warnings** (15/15 rutas).
-- **Documentación:** `docs/PROJECT_STATUS.md` actualizado (checklist Fase 2B `[x]`), `README.md` documenta OAuth2, endpoints, frontend, variables `.env`; `docs/LESSONS_LEARNED.md` sin nuevas entradas (patrones ya cubiertos en INC-002/004/005/008/009/010/011/012/013).
-- **Rama/commit:** `feat/fase-2b-oauth2`; commit de implementación `feat(backend): complete Fase 2B OAuth2 flows` (SHA pendiente).
-- **Siguiente paso recomendado:** `git push -u origin feat/fase-2b-oauth2`, abrir PR contra `main`, confirmar CI verde y mergear. Luego iniciar **Fase 2C** (`feat/fase-2c-sandbox`).
+  6. `frontend/src/lib/types.ts` + `api-client.ts` + `settings/integrations/page.tsx`: Banner de estado OAuth, sección "Conexión rápida OAuth2", badge `OAuth2` y botón "Renovar token".
+- **Pruebas:** `backend/tests/unit/test_fase2b_oauth.py` (20 tests).
+- **Rama/commit:** `feat/fase-2b-oauth2`, commit `a25486f`.
+
+### 2026-12-15 — Fix CI Fase 2A: `MissingGreenlet` tras `rollback()` y `endpoint_path` en webhooks (`feat/fase-2a-dlq-digests`, Antigravity)
+- **Contexto:** Al ejecutar GitHub Actions CI sobre el PR de Fase 2A (111 passed, 1 failed), `test_github_failure_captures_dlq_and_manual_retry_is_audited` falló con `sqlalchemy.exc.MissingGreenlet`.
+- **Causa y corrección (registrada en `INC-013` de `docs/LESSONS_LEARNED.md`):**
+  1. `backend/app/api/v1/webhooks.py`: `await session.rollback()` expira todos los objetos ORM (aun con `expire_on_commit=False`), por lo que leer `org.id` / `workflow.org_id` / `workflow.id` en el bloque `except:` disparaba un refresh síncrono. Se cachearon los UUIDs escalares antes del `try:` en `trigger_workflow`, `slack_slash_command`, `slack_interactions` y `github_webhook`, y se pasó `request.url.path` a `_capture_dlq` para registrar la ruta real `/api/v1/webhooks/...`.
+  2. `backend/tests/unit/test_fase2a_dlq_digest.py`: añadido test de regresión simulando expiración ORM tras `rollback()` en `github_webhook` (**82 passed**).
+- **Pruebas locales:** `ruff check .` (**0 errores**), `pytest tests/unit -v` (**82 passed**), `pytest tests/integration --collect-only` (**31 tests**).
 
 ### 2026-12-15 — Auditoría Final de Fase 2A + Cola de Fase 2B (`feat/fase-2a-dlq-digests`, Antigravity)
 - **Contexto:** Revisión línea por línea del commit `4551bff` (Partes 3 y 4 de Fase 2A) antes de abrir/mergear el PR a `main`, y preparación completa del siguiente hito (**Fase 2B — OAuth2**) para el agente programador.

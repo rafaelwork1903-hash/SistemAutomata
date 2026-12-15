@@ -597,17 +597,19 @@ async def trigger_workflow(
     except ValueError:
         payload = {}
 
-    await set_rls_org(session, workflow.org_id)
+    org_id = workflow.org_id
+    workflow_id = workflow.id
+    await set_rls_org(session, org_id)
     try:
         result = await _process_workflow_trigger(session, workflow, payload)
         await session.commit()
         return result
     except Exception as exc:  # noqa: BLE001 - webhook must answer and capture to DLQ
         await session.rollback()
-        await set_rls_org(session, workflow.org_id)
+        await set_rls_org(session, org_id)
         failed_run = WorkflowRun(
-            org_id=workflow.org_id,
-            workflow_id=workflow.id,
+            org_id=org_id,
+            workflow_id=workflow_id,
             status=RunStatus.FAILED.value,
             input=payload,
             error=str(exc)[:500],
@@ -618,10 +620,10 @@ async def trigger_workflow(
         await session.flush()
         await _capture_dlq(
             session,
-            workflow.org_id,
+            org_id,
             "workflow",
             "trigger_workflow",
-            f"/webhooks/workflow/{token}",
+            request.url.path,
             {"token": token, "payload": payload},
             exc,
             headers=request.headers,
@@ -685,7 +687,7 @@ async def linear_webhook(request: Request, session: AsyncSession = Depends(get_d
             org_id,
             "linear",
             "issue_sync",
-            "/webhooks/linear",
+            request.url.path,
             payload,
             exc,
             headers=request.headers,
@@ -705,7 +707,8 @@ async def slack_slash_command(
 ) -> dict[str, Any]:
     """Handle Slack ``/automata`` slash commands with HMAC signature verification."""
     org = await _resolve_org_by_slug(session, org_slug)
-    integration = await _get_connected_integration(session, org.id, Provider.SLACK.value)
+    org_id = org.id
+    integration = await _get_connected_integration(session, org_id, Provider.SLACK.value)
 
     body = await request.body()
     secret = (integration.config or {}).get("signing_secret")
@@ -728,13 +731,13 @@ async def slack_slash_command(
         raise
     except Exception as exc:
         await session.rollback()
-        await set_rls_org(session, org.id)
+        await set_rls_org(session, org_id)
         await _capture_dlq(
             session,
-            org.id,
+            org_id,
             "slack",
             "command",
-            f"/webhooks/slack/commands/{org_slug}",
+            request.url.path,
             {"raw_form": form_text},
             exc,
             headers=request.headers,
@@ -754,7 +757,8 @@ async def slack_interactions(
 ) -> dict[str, Any]:
     """Handle interactive Slack approval buttons (``approve_action`` / ``reject_action``)."""
     org = await _resolve_org_by_slug(session, org_slug)
-    integration = await _get_connected_integration(session, org.id, Provider.SLACK.value)
+    org_id = org.id
+    integration = await _get_connected_integration(session, org_id, Provider.SLACK.value)
 
     body = await request.body()
     secret = (integration.config or {}).get("signing_secret")
@@ -785,13 +789,13 @@ async def slack_interactions(
         raise
     except Exception as exc:
         await session.rollback()
-        await set_rls_org(session, org.id)
+        await set_rls_org(session, org_id)
         await _capture_dlq(
             session,
-            org.id,
+            org_id,
             "slack",
             "interaction",
-            f"/webhooks/slack/interactions/{org_slug}",
+            request.url.path,
             {"interaction": payload},
             exc,
             headers=request.headers,
@@ -811,7 +815,9 @@ async def github_webhook(
 ) -> dict[str, Any]:
     """GitHub webhook receiver (``pull_request``, ``workflow_run``) with HMAC-SHA256."""
     org = await _resolve_org_by_slug(session, org_slug)
-    integration = await _get_connected_integration(session, org.id, Provider.GITHUB.value)
+    org_id = org.id
+    integration = await _get_connected_integration(session, org_id, Provider.GITHUB.value)
+    integration_id = integration.id
 
     body = await request.body()
     secret = (integration.config or {}).get("webhook_secret")
@@ -827,20 +833,20 @@ async def github_webhook(
 
     event_name = request.headers.get("x-github-event", "ping")
     try:
-        result = await _process_github_payload(session, org, integration.id, event_name, payload)
+        result = await _process_github_payload(session, org, integration_id, event_name, payload)
         await session.commit()
         return result
     except HTTPException:
         raise
     except Exception as exc:
         await session.rollback()
-        await set_rls_org(session, org.id)
+        await set_rls_org(session, org_id)
         await _capture_dlq(
             session,
-            org.id,
+            org_id,
             "github",
             event_name,
-            f"/webhooks/github/{org_slug}",
+            request.url.path,
             payload,
             exc,
             headers=request.headers,
