@@ -19,7 +19,7 @@ from app.connectors import (
     GenericHTTPConnector,
     get_connector,
 )
-from app.core.crypto import decrypt_secret, extract_access_token
+from app.core.crypto import VaultError, decrypt_secret, extract_access_token
 from app.db.models import (
     ActorType,
     Integration,
@@ -352,7 +352,10 @@ class OrgToolExecutor:
             return None
         if not integration.secret_envelope:
             return None
-        plaintext = decrypt_secret(str(self.org_id), integration.secret_envelope)
+        try:
+            plaintext = decrypt_secret(str(self.org_id), integration.secret_envelope)
+        except VaultError:
+            return None
         token = extract_access_token(plaintext)
         return token or None
 

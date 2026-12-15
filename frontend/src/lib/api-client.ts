@@ -28,7 +28,7 @@ import type {
   WorkflowTemplate,
 } from "./types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 let accessToken: string | null = null;
 let refreshToken: string | null = null;

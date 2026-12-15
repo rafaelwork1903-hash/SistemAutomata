@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy import select
 
 from app.api.deps import TenantContext, require_admin
-from app.core.crypto import decrypt_secret, extract_access_token
+from app.core.crypto import VaultError, decrypt_secret, extract_access_token
 from app.db.models import Integration, IntegrationStatus, Provider
 from app.schemas.sandbox import SandboxExecRequest, SandboxRunList, SandboxRunRead
 from app.services.sandbox_service import (
@@ -36,7 +36,10 @@ async def _resolve_org_github_token(context: TenantContext) -> str | None:
     integration = (await context.session.execute(stmt)).scalar_one_or_none()
     if integration is None or not integration.secret_envelope:
         return None
-    plaintext = decrypt_secret(str(context.org_id), integration.secret_envelope)
+    try:
+        plaintext = decrypt_secret(str(context.org_id), integration.secret_envelope)
+    except VaultError:
+        return None
     token = extract_access_token(plaintext)
     return token or None
 

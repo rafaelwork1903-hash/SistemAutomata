@@ -107,11 +107,8 @@ def validate_repo_url(repo_url: str) -> str:
     hostname = (parsed.hostname or "").strip().lower()
     if not hostname:
         raise SandboxValidationError("repo_url must include a valid hostname")
-    if (
-        hostname in ("localhost", "localhost.localdomain")
-        or hostname.endswith(".local")
-        or hostname.endswith(".internal")
-        or hostname.endswith(".localhost")
+    if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(
+        (".local", ".internal", ".localhost")
     ):
         raise SandboxValidationError("Repository host is blocked (internal/local host)")
 
@@ -210,16 +207,17 @@ def build_sandbox_script(commands: Sequence[str], *, has_repo: bool, has_ref: bo
         lines.extend(
             [
                 'if [ -n "${GITHUB_TOKEN:-}" ]; then',
-                '  git -c "url.https://x-access-token:${GITHUB_TOKEN}@${SANDBOX_REPO_HOST}/.insteadOf=https://${SANDBOX_REPO_HOST}/" '
-                f'clone {clone_args} -- "$SANDBOX_REPO_URL" /workspace/repo',
+                (
+                    '  git -c "url.https://x-access-token:${GITHUB_TOKEN}@${SANDBOX_REPO_HOST}/.insteadOf=https://${SANDBOX_REPO_HOST}/" '
+                    f'clone {clone_args} -- "$SANDBOX_REPO_URL" /workspace/repo'
+                ),
                 "else",
                 f'  git clone {clone_args} -- "$SANDBOX_REPO_URL" /workspace/repo',
                 "fi",
                 "cd /workspace/repo",
             ]
         )
-    for cmd in commands:
-        lines.append(cmd)
+    lines.extend(commands)
     return "\n".join(lines)
 
 
@@ -585,6 +583,7 @@ class SandboxService:
             self.session,
             org_id=self.org_id,
             actor_user_id=actor_uuid,
+            actor_type=ActorType.USER.value if actor_uuid else ActorType.SYSTEM.value,
             action="sandbox.deleted",
             resource_type="sandbox_run",
             resource_id=run.id,

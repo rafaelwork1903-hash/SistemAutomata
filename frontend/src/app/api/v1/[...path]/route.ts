@@ -8,6 +8,10 @@ import {
 
 export const dynamic = "force-dynamic";
 
+function isMockBackendEnabled(): boolean {
+  return Boolean(process.env.CONTROL_PLANE_API_DIR) || process.env.ENABLE_MOCK_BACKEND === "true";
+}
+
 function collectHeaders(req: NextRequest): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
   req.headers.forEach((value, key) => {
@@ -79,6 +83,12 @@ async function handleRequest(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> },
 ): Promise<Response> {
+  if (!isMockBackendEnabled()) {
+    return NextResponse.json(
+      { detail: "Mock backend disabled; configure NEXT_PUBLIC_API_URL to target FastAPI." },
+      { status: 404 },
+    );
+  }
   const { path } = await context.params;
   if (req.method === "GET" && path.length === 1 && path[0] === "events") {
     return handleEventsStream(req);

@@ -22,7 +22,7 @@ from app.connectors import (
     get_connector,
 )
 from app.core.config import settings
-from app.core.crypto import decrypt_secret, extract_access_token
+from app.core.crypto import VaultError, decrypt_secret, extract_access_token
 from app.db.models import Integration, IntegrationStatus, Provider, SandboxStatus, Task
 from app.services.sandbox_service import SandboxService
 
@@ -391,8 +391,11 @@ class NodeExecutorRegistry:
                 )
             ).scalar_one_or_none()
             if integration is not None and integration.secret_envelope:
-                plaintext = decrypt_secret(self.services.org_id, integration.secret_envelope)
-                github_token = extract_access_token(plaintext) or None
+                try:
+                    plaintext = decrypt_secret(self.services.org_id, integration.secret_envelope)
+                    github_token = extract_access_token(plaintext) or None
+                except VaultError:
+                    github_token = None
 
         timeout_seconds = int(self.timeout_for(config))
         service = SandboxService(session, self.services.org_id)

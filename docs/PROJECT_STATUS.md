@@ -3,8 +3,8 @@
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
 **Última actualización:** 2026-12-15  
-**Rama principal:** `main` (PR #6 de Fase 2A mergeado en `f17b0f3`; Fase 2B completada y auditada en `feat/fase-2b-oauth2`; Fase 2C implementada localmente, pendiente verificación Python/Docker/CI y rama `feat/fase-2c-sandbox` en repositorio Git)
-**Estado general:** **Fase 1, Fase 2A y Fase 2B completadas y auditadas.** **Fase 2C — Sandbox Docker Efímero para Agente Programador** implementada en código fuente y verificada en frontend/API preview; pendiente ejecución de `ruff`/`pytest`/RLS en entorno con Python `.venv`/PostgreSQL/Docker y creación de rama/PR `feat/fase-2c-sandbox` en GitHub.
+**Rama principal:** `main` (Fase 1 y Fase 2 completas; Fase 2C auditada y corregida en `feat/fase-2c-sandbox` sobre `origin/main`, lista para PR/CI/merge)
+**Estado general:** **Fase 1 y Fase 2 (2A + 2B + 2C) completadas y auditadas.** Fase 2C está lista para push/PR/merge a `main` en `feat/fase-2c-sandbox` (corregidos los 3 errores de Ruff, `.env.example`, `bun.lock`, `API_BASE` y guarda del mock route handler). **Siguiente tarea en cola para el agente programador:** **Fase 3A — Observabilidad (OpenTelemetry + Métricas Operativas) y Cuotas/Límites por Organización**.
 
 ---
 
@@ -18,9 +18,10 @@
 | **Hito 1C (PR A)** | Backend operativo E2E: `OrgToolExecutor` real + MCP, `RiskLevel`, webhooks Slack/GitHub, SSE, `AuditLog`, CI | ✅ Completado (PR #4 mergeado) | 100% |
 | **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | ✅ Completado (auditado y corregido) | 100% |
 | **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | ✅ Completado (PR #6 mergeado) | 100% |
-| **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ✅ Completado y auditado (`feat/fase-2b-oauth2`) | 100% |
-| **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | 🛠️ Implementado (pendiente revisión + CI backend/Git) | 90% |
-| **Fase 3** | App móvil nativa/Expo opcional (FCM/APNs), SSO/SAML, facturación y OpenTelemetry | ⏳ Pendiente | 0% |
+| **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ✅ Completado (PR #7 mergeado) | 100% |
+| **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | ✅ Completado y auditado (`feat/fase-2c-sandbox`) | 100% |
+| **Fase 3A** | Observabilidad (OpenTelemetry + métricas operativas) y cuotas/límites por organización | 🔜 En cola (especificado abajo) | 0% |
+| **Fase 3B** | SSO/SAML, facturación/planes Stripe y app móvil nativa/Expo opcional (FCM/APNs) | ⏳ Pendiente | 0% |
 
 ---
 
@@ -103,10 +104,57 @@
 
 ---
 
-## Próxima Tarea en Cola — Fase 2C: Sandbox Docker Efímero para Agente Programador
+## Próxima Tarea en Cola — Fase 3A: Observabilidad (OpenTelemetry + Métricas) y Cuotas por Organización
 
-> **Rama de trabajo:** `feat/fase-2c-sandbox` (crear desde `main` **después** de mergear el PR de Fase 2B — **NO** pushear directo a `main`)  
-> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (especialmente `INC-002`, `INC-004`, `INC-005`, `INC-008`, `INC-009`, `INC-010`, `INC-011`, `INC-012`, `INC-013`, `INC-014`) y, para cualquier cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist** (incluido `tests/integration/test_fase2c_e2e.py`) ni escribir "Auditado" por cuenta propia (`INC-014`).
+> **Rama de trabajo:** `feat/fase-3a-observability-quotas` (crear desde `main` **después** de mergear el PR de Fase 2C — **NO** pushear directo a `main`)  
+> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (especialmente `INC-009` a `INC-016`) y, para cualquier cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`**, **no dejar mocks activos sin guarda de entorno**, y **no escribir "Auditado" por cuenta propia**.
+
+### Parte 1 — Configuración y Telemetría OpenTelemetry (`observability.py`)
+- [ ] `backend/app/core/config.py`, `backend/pyproject.toml` y `.env.example` — Añadir settings tipados sin romper builds sin collector:
+  - `otel_enabled: bool = False`, `otel_service_name: str = "sistemautomata-api"`, `otel_exporter_otlp_endpoint: str = ""`, `metrics_enabled: bool = True`.
+  - Dependencias opcionales o ligeras de OpenTelemetry / Prometheus (si no está instalado el exporter o `otel_enabled=False`, degradar limpiamente a no-op sin fallar imports ni tests).
+- [ ] **[NEW]** `backend/app/core/observability.py` (`from __future__ import annotations`):
+  - `setup_observability(app)` llamado desde el lifespan de `backend/app/main.py`: inicializa tracer OTel solo si `otel_enabled=True` y añade middleware HTTP que inyecta `X-Request-ID`, mide latencia/status por ruta normalizada y registra métricas en memoria (contadores de requests por ruta/status, errores 5xx, latencia p50/p95, corridas de agentes, tokens LLM consumidos, corridas de sandbox y aprobaciones pendientes).
+  - `GET /metrics` (formato Prometheus text exposition cuando `metrics_enabled=True`, o `404` si está deshabilitado) sin exponer nunca secretos ni PII de tenants.
+
+### Parte 2 — Servicio de Cuotas y Uso Mensual por Organización (`QuotaService`)
+- [ ] **[NEW]** `backend/app/services/quota_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+  - Límites por organización almacenados en `Organization.settings["quotas"]` (usando asignación de diccionario de primer nivel por `INC-011`) con defaults seguros configurables:
+    - `max_agent_runs_per_month: int = 500`
+    - `max_llm_tokens_per_month: int = 2_000_000`
+    - `max_sandbox_runs_per_month: int = 100`
+    - `max_active_workflows: int = 50`
+  - `get_org_usage_and_quotas(org_id, *, now=None) -> dict`: calcula uso real del mes UTC actual consultando `AgentRun`, suma de `token_usage` (`input_tokens + output_tokens`), `SandboxRun` y `Workflow` activos, filtrando explícitamente por `org_id` (defensa en profundidad sobre RLS).
+  - `check_quota(org_id, resource: Literal["agent_runs", "llm_tokens", "sandbox_runs", "workflows"]) -> None`: lanza `QuotaExceededError` (mapeado a HTTP **`429 Too Many Requests`** con detalle claro) cuando la organización alcanza su cuota mensual (`0` = ilimitado o explícitamente rechazado según convención documentada).
+  - `update_org_quotas(org_id, quotas, *, actor_user_id=None) -> dict`: valida valores no negativos, actualiza `org.settings = {**(org.settings or {}), "quotas": ...}` y registra `record_audit(..., action="org.quotas_updated", resource_type="organization", resource_id=org.id)`.
+- [ ] **Cableado real en flujos críticos:**
+  - `backend/app/api/v1/agents.py` (`start_agent_run`) y `backend/app/api/v1/sandbox.py` (`execute_sandbox`) y `backend/app/api/v1/workflows.py` (`create_workflow`): invocar `QuotaService(context.session, context.org_id).check_quota(...)` devolviendo `429 Too Many Requests` cuando se supere el límite.
+
+### Parte 3 — Endpoints API v1 (`/api/v1/observability`)
+- [ ] **[NEW]** `backend/app/api/v1/observability.py` (registrado en `backend/app/api/v1/router.py`):
+  - `GET /api/v1/observability/summary` (`Depends(require_admin)`): devuelve métricas operativas reales de la organización (uso vs cuotas del mes, tasa de éxito de agentes/workflows/sandbox en últimos 7 días, conteo de `webhook_deliveries` en `dead_letter`, latencia HTTP agregada).
+  - `GET /api/v1/observability/quotas` (`Depends(require_admin)`): devuelve límites y consumo actual de la org.
+  - `PATCH /api/v1/observability/quotas` (`Depends(require_admin)`): actualiza cuotas de la org con `AuditLog` (`org.quotas_updated`).
+
+### Parte 4 — Frontend (`/settings/observability`)
+- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/observability/page.tsx`:
+  - Panel administrativo de **Observabilidad y Cuotas**: barras de progreso de consumo mensual (`Agentes`, `Tokens LLM`, `Sandbox`, `Workflows activos`), indicadores de salud operativa (tasa de éxito 7d, DLQ dead-letters, estado OTel), y formulario editable para actualizar cuotas (`PATCH /api/v1/observability/quotas`) con manejo limpio de `403` para no-admins y **0 warnings** en build/lint.
+
+### Parte 5 — Pruebas y Verificación Obligatoria
+- [ ] **[NEW]** `backend/tests/unit/test_fase3a_observability_quotas.py` — Tests unitarios: cálculo de uso mensual, bloqueo `QuotaExceededError` al alcanzar límite, actualización segura JSONB (`INC-011`), endpoint `/metrics` Prometheus sin PII y degradación no-op con `otel_enabled=False`.
+- [ ] **[NEW]** `backend/tests/integration/test_fase3a_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`), actualización de cuotas con `AuditLog` (`org.quotas_updated`), bloqueo real **`429 Too Many Requests`** al exceder `max_sandbox_runs_per_month` o `max_active_workflows`, y aislamiento RLS estricto entre `tenant` y `second_tenant`.
+- [ ] Verificación obligatoria **0 errores / 0 warnings**:
+  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only`
+  - Frontend: `cd frontend && npm run typecheck && npm run lint && npm run build`
+- [ ] Documentación: marcar ítems `[x]` en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md` y `.env.example`, y registrar cualquier hallazgo en `docs/LESSONS_LEARNED.md`.
+- [ ] GitHub: commit Conventional Commits en `feat/fase-3a-observability-quotas`, `git push -u origin feat/fase-3a-observability-quotas` y abrir PR contra `main`.
+
+---
+
+## Checklist — Fase 2C (Completado y Auditado)
+
+> **Rama de trabajo:** `feat/fase-2c-sandbox` (sincronizada sobre `origin/main`, lista para PR/CI/merge)  
+> **Nota:** Auditado el 2026-12-15; corregidos 3 errores de Ruff, `.env.example`, eliminación de `bun.lock`, `API_BASE` y guarda del mock route handler (`INC-016`).
 
 ### Parte 1 — Configuración Docker, Modelo y Aislamiento
 - [x] `docker-compose.yml` — Documentar/añadir red aislada opcional (`sandbox_isolated` bridge internal) y variables de entorno `SANDBOX_*` para el worker/API.
@@ -136,11 +184,11 @@
 ### Parte 5 — Pruebas y Verificación Obligatoria
 - [x] **[NEW]** `backend/tests/unit/test_fase2c_sandbox.py` — Tests unitarios: validación de `repo_url` (anti-SSRF / anti-flag injection), enmascarado de tokens en logs, timeout + cleanup garantizado, error `503` cuando `sandbox_enabled=False`, `sandbox_run` registrado como `WRITE_CRITICAL`, y ejecución del nodo DAG `sandbox_exec`.
 - [x] **[NEW]** `backend/tests/integration/test_fase2c_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`/`204`), persistencia de `SandboxRun` + `AuditLog` (mockeando solo el runner Docker), verificación de que ningún token aparece en logs/DB, y aislamiento RLS estricto entre `tenant` y `second_tenant` (`404`).
-- [~] Verificación obligatoria **0 errores / 0 warnings**:
-  - Backend: sintaxis Python verificada con `python3 -m py_compile` en los 15 archivos nuevos/modificados (`ALL_FASE2C_PY_SYNTAX_OK`); **pendiente** ejecutar `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` y suite E2E con PostgreSQL 16 (el contenedor actual no incluye `.venv`, `ruff`, `pytest`, Docker daemon ni PostgreSQL).
-  - Frontend: `cd frontend && npm run typecheck && npm run lint && NODE_ENV=production npm run build` → **0 errores y 0 warnings** (16/16 rutas); `npx --yes tsx --test frontend/src/lib/mock-backend.test.ts` → **5/5 passed**; verificación visual/interactiva en Chromium (`http://localhost:3000/settings/sandbox`) con **0 errores de consola**.
-- [x] Documentación: marcar ítems en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md` y `.env.example`, y registrar `INC-015` en `docs/LESSONS_LEARNED.md`.
-- [~] GitHub: **pendiente** crear rama `feat/fase-2c-sandbox` desde `main` actualizado (tras mergear Fase 2B), commit Conventional Commits, `git push -u origin feat/fase-2c-sandbox` y abrir PR contra `main` (el entorno actual del contenedor carece de directorio `.git`).
+- [x] Verificación obligatoria **0 errores / 0 warnings**:
+  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -q && .venv/bin/pytest tests/integration --collect-only -q` → **0 errores**, **138 unit tests passed**, **38 integration tests collected**.
+  - Frontend: `cd frontend && npm run typecheck && npm run lint && npm run build` → **0 errores y 0 warnings** (16/16 rutas compiladas).
+- [x] Documentación: marcar ítems en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md` y `.env.example`, y registrar `INC-015` e `INC-016` en `docs/LESSONS_LEARNED.md`.
+- [~] GitHub: commits auditados en `feat/fase-2c-sandbox` (reconciliados con `origin/main`); pendiente `git push`, abrir PR contra `main` y confirmar CI en verde.
 
 ---
 
@@ -258,6 +306,17 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-15 — Auditoría y Corrección de Fase 2C + Cola de Fase 3A (`feat/fase-2c-sandbox`, Antigravity)
+- **Contexto:** Revisión exhaustiva de `d50728f` (y reconciliación con `61368c3` subido a `origin/main`) cubriendo arquitectura de sandbox, seguridad, RLS, tests unitarios/E2E y frontend.
+- **Resultado de auditoría:** Implementación central de Fase 2C muy sólida (`SandboxRun` + migración idempotente `0003` + RLS, `DockerSandboxRunner` endurecido sin `shell=True`, validación anti-SSRF/anti-flag injection, `mask_tokens`, herramienta `WRITE_CRITICAL` `sandbox_run`, nodo DAG `sandbox_exec`, 31 unit tests + 4 E2E/RLS tests y vista `/settings/sandbox`). Se detectaron y corrigieron **5 defectos de CI/producción (registrados en `INC-016`):**
+  1. `backend/app/services/sandbox_service.py`: corregidos 3 errores de Ruff (`PIE810`, `ISC004`, `PERF402`) que bloqueaban CI, más `actor_type` explícito en `delete_run`.
+  2. `backend/app/api/v1/sandbox.py`, `backend/app/ai/tool_executor.py`, `backend/app/workflows/node_executors.py`: protegido `decrypt_secret` contra `VaultError` al resolver token GitHub opcional.
+  3. `.env.example`: restaurado desde la corrupción del commit `61368c3` conservando todas las variables base + bloque único de Fase 2C (`SANDBOX_*`).
+  4. `bun.lock` (0 bytes) eliminado para suprimir el warning de lockfiles múltiples en `next lint`/`next build` (**0 warnings**).
+  5. `frontend/src/lib/api-client.ts` y `frontend/src/app/api/v1/[...path]/route.ts`: restaurado `API_BASE` por defecto a `"http://localhost:8000"` y protegido el route handler mock para que solo responda cuando `CONTROL_PLANE_API_DIR` o `ENABLE_MOCK_BACKEND=true` estén activos (devuelve `404` en despliegues normales).
+- **Pruebas locales:** Backend `ruff check .` (**0 errores**), `pytest tests/unit -q` (**138 passed**), `pytest tests/integration --collect-only -q` (**38 tests**), imports OK; Frontend `npm run typecheck && npm run lint && npm run build` (**0 errores, 0 warnings**, 16/16 rutas).
+- **Siguiente paso recomendado:** Ejecutar `git push` en `feat/fase-2c-sandbox`, abrir/mergear PR contra `main` tras CI verde (reparando `origin/main` desde `61368c3`), y arrancar **Fase 3A (`feat/fase-3a-observability-quotas`)**.
 
 ### 2026-12-15 — Implementación de Fase 2C: Sandbox Docker Efímero (`feat/fase-2c-sandbox` pendiente de Git)
 - **Contexto:** Implementación completa de las Partes 1–5 de Fase 2C según la especificación de `docs/PROJECT_STATUS.md` (sin omitir `test_fase2c_e2e.py`).
