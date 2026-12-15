@@ -41,9 +41,13 @@ class IntegrationRead(BaseModel):
         masked = ""
         if integration.secret_envelope:
             try:
-                from app.core.crypto import decrypt_secret
+                from app.core.crypto import decrypt_secret, extract_access_token
 
-                masked = mask_secret(decrypt_secret(str(integration.org_id), integration.secret_envelope))
+                masked = mask_secret(
+                    extract_access_token(
+                        decrypt_secret(str(integration.org_id), integration.secret_envelope)
+                    )
+                )
             except Exception:  # noqa: BLE001 - never leak decryption errors
                 masked = "••••"
         return cls(

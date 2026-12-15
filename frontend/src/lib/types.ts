@@ -252,6 +252,30 @@ export interface Integration {
   secret_masked: string;
 }
 
+export interface OAuthProvider {
+  provider: Provider;
+  authorize_url: string;
+  default_scopes: string[];
+  supports_refresh: boolean;
+  configured: boolean;
+}
+
+export interface OAuthAuthorizeResult {
+  provider: Provider;
+  authorize_url: string;
+  state: string;
+  expires_in: number;
+}
+
+export interface OAuthRefreshResult {
+  id: string;
+  provider: Provider;
+  name: string;
+  status: "connected" | "error" | "disabled";
+  oauth_account: Record<string, unknown>;
+  token_expires_at: string | null;
+}
+
 export interface LLMProfile {
   name: string;
   provider: string;

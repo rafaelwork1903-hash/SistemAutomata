@@ -12,7 +12,7 @@ from typing import Any, Self
 
 import httpx
 
-from app.core.crypto import decrypt_secret, mask_secret
+from app.core.crypto import decrypt_secret, extract_access_token, mask_secret
 
 DEFAULT_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 
@@ -64,10 +64,10 @@ class ConnectorContext:
     secret_envelope: str | None = None
 
     def secret(self) -> str:
-        """Decrypt and return the connector credential (API key/token)."""
+        """Decrypt and return the connector credential (API key or OAuth2 access_token)."""
         if not self.secret_envelope:
             raise ConnectorAuthError(f"No credential stored for {self.provider}")
-        return decrypt_secret(self.org_id, self.secret_envelope)
+        return extract_access_token(decrypt_secret(self.org_id, self.secret_envelope))
 
     def masked_secret(self) -> str:
         if not self.secret_envelope:

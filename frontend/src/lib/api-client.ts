@@ -11,6 +11,9 @@ import type {
   LLMProfile,
   MembershipDetailed,
   NotificationList,
+  OAuthAuthorizeResult,
+  OAuthProvider,
+  OAuthRefreshResult,
   OrganizationRead,
   Task,
   TaskList,
@@ -300,6 +303,18 @@ export const api = {
     ),
   deleteIntegration: (id: string) =>
     request<void>(`/api/v1/integrations/${id}`, { method: "DELETE" }),
+
+  // ---------- OAuth2 ----------
+  listOAuthProviders: () => request<OAuthProvider[]>("/api/v1/oauth/providers"),
+  getOAuthAuthorizeUrl: (provider: string, name?: string) => {
+    const qs = name ? `?name=${encodeURIComponent(name)}` : "";
+    return request<OAuthAuthorizeResult>(`/api/v1/oauth/${provider}/authorize${qs}`);
+  },
+  refreshOAuthIntegration: (provider: string, integrationId: string) =>
+    request<OAuthRefreshResult>(
+      `/api/v1/oauth/${provider}/${encodeURIComponent(integrationId)}/refresh`,
+      { method: "POST" },
+    ),
 };
 
 export { API_BASE };
