@@ -46,6 +46,14 @@ from app.services.approval_service import (
     ApprovalService,
 )
 from app.services.audit_service import record_audit
+from app.services.billing_service import (
+    BillingService,
+    BillingUnavailableError,
+    BillingValidationError,
+    StripeSignatureError,
+    resolve_stripe_event_org_id,
+    verify_stripe_signature,
+)
 from app.services.task_orchestrator import TaskOrchestrator
 from app.services.webhook_dlq import WebhookDLQService
 from app.workers.arq_worker import enqueue_job
@@ -575,6 +583,15 @@ async def replay_webhook_delivery(
         await _process_github_payload(session, org, integration.id, event_name, payload)
         return
 
+    if provider == "stripe":
+        service = BillingService(session, org_uuid)
+        await service.handle_stripe_webhook_event(
+            payload,
+            resolved_org_id=org_uuid,
+            commit=False,
+        )
+        return
+
     raise ValueError(f"Unknown webhook provider {provider!r}")
 
 
@@ -855,6 +872,72 @@ async def github_webhook(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Webhook processing failed; event captured in DLQ",
+        ) from exc
+
+
+@router.post("/stripe")
+async def stripe_webhook(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Signed public Stripe webhook receiver synchronizing plan, quotas, and subscriptions."""
+    body = await request.body()
+    try:
+        verify_stripe_signature(body, request.headers.get("stripe-signature"))
+    except BillingUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except StripeSignatureError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
+        ) from exc
+
+    try:
+        payload: dict[str, Any] = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON"
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid Stripe event payload"
+        )
+
+    event_name = str(payload.get("type") or "unknown")
+    # INC-013: resolve and cache scalar org_id BEFORE entering try/rollback blocks.
+    resolved_org_id = await resolve_stripe_event_org_id(session, payload)
+    try:
+        service = BillingService(session, resolved_org_id)
+        return await service.handle_stripe_webhook_event(
+            payload,
+            resolved_org_id=resolved_org_id,
+        )
+    except BillingValidationError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except HTTPException:
+        await session.rollback()
+        raise
+    except Exception as exc:
+        await session.rollback()
+        if resolved_org_id is not None:
+            await set_rls_org(session, resolved_org_id)
+            await _capture_dlq(
+                session,
+                resolved_org_id,
+                "stripe",
+                event_name,
+                request.url.path,
+                payload,
+                exc,
+                headers=request.headers,
+            )
+            await session.commit()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Stripe webhook processing failed",
         ) from exc
 
 

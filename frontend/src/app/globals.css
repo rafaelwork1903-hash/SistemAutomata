@@ -8,28 +8,38 @@
   }
 
   html {
-    @apply bg-surface text-zinc-100 antialiased;
+    @apply bg-surface text-slate-100 antialiased;
   }
 
   body {
-    @apply min-h-screen font-sans;
+    @apply min-h-screen font-sans bg-surface text-slate-100;
+    background-image:
+      radial-gradient(ellipse 80% 42% at 50% -12%, rgba(79, 70, 229, 0.18), transparent 65%),
+      radial-gradient(ellipse 50% 30% at 85% 0%, rgba(56, 189, 248, 0.08), transparent 60%);
+    background-attachment: fixed;
+  }
+
+  h1,
+  h2,
+  h3 {
+    @apply font-display tracking-tight;
   }
 
   ::selection {
-    @apply bg-accent/40;
+    @apply bg-accent-cyan/30 text-white;
   }
 
-  /* Thin, unobtrusive scrollbars for the console look */
+  /* Thin, precision scrollbars */
   * {
     scrollbar-width: thin;
-    scrollbar-color: #3f3f46 transparent;
+    scrollbar-color: #253554 transparent;
   }
   *::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
   }
   *::-webkit-scrollbar-thumb {
-    @apply rounded-full bg-zinc-700;
+    @apply rounded-full bg-slate-700/80;
   }
   *::-webkit-scrollbar-track {
     background: transparent;
@@ -38,17 +48,24 @@
 
 @layer components {
   .input {
-    @apply w-full rounded-lg border border-line bg-surface-overlay px-3 py-2 text-sm text-zinc-100
-      placeholder:text-zinc-500
-      focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/30;
+    @apply w-full rounded-xl border border-line bg-surface-overlay/85 px-3.5 py-2.5 text-sm text-slate-100
+      placeholder:text-slate-500 transition-colors duration-150
+      focus:border-accent-cyan/70 focus:outline-none focus:ring-2 focus:ring-accent-cyan/20;
   }
 
   .card {
-    @apply rounded-xl border border-line bg-surface-raised shadow-card;
+    @apply rounded-2xl border border-line/90 bg-surface-raised/90 shadow-card backdrop-blur-sm;
   }
 
   .label {
-    @apply mb-1.5 block text-xs font-medium uppercase tracking-wide text-zinc-400;
+    @apply mb-1.5 block text-[11px] font-medium uppercase tracking-[0.08em] text-slate-400;
+  }
+
+  .auth-grid {
+    background-image:
+      linear-gradient(to right, rgba(148, 163, 184, 0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
+    background-size: 36px 36px;
   }
 }
 

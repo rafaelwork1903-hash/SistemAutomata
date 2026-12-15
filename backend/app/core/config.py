@@ -101,6 +101,14 @@ class Settings(BaseSettings):
     otel_exporter_otlp_endpoint: str = ""
     metrics_enabled: bool = True
 
+    # --- Billing (Stripe) & Enterprise SSO (Fase 3B) ---
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_price_pro: str = ""
+    stripe_price_enterprise: str = ""
+    billing_portal_return_url: str = "http://localhost:3000/settings/billing"
+    sso_state_ttl_seconds: int = 600
+
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"

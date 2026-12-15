@@ -7,6 +7,9 @@ import type {
   AgentRunList,
   Approval,
   ApprovalList,
+  BillingCheckoutResponse,
+  BillingPortalResponse,
+  BillingSummary,
   Integration,
   LLMProfile,
   MembershipDetailed,
@@ -18,6 +21,9 @@ import type {
   OrgQuotas,
   OrgQuotasUpdatePayload,
   OrganizationRead,
+  SSOAuthorizeResult,
+  SSOConfig,
+  SSOConfigUpdatePayload,
   SandboxExecPayload,
   SandboxRun,
   SandboxRunList,
@@ -347,6 +353,30 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+
+  // ---------- Billing & Stripe (Fase 3B) ----------
+  getBillingSummary: () => request<BillingSummary>("/api/v1/billing/summary"),
+  createBillingCheckout: (plan: "pro" | "enterprise") =>
+    request<BillingCheckoutResponse>("/api/v1/billing/checkout", {
+      method: "POST",
+      body: JSON.stringify({ plan }),
+    }),
+  createBillingPortal: () =>
+    request<BillingPortalResponse>("/api/v1/billing/portal", {
+      method: "POST",
+    }),
+
+  // ---------- Enterprise SSO / OIDC (Fase 3B) ----------
+  getSSOConfig: () => request<SSOConfig>("/api/v1/sso/config"),
+  updateSSOConfig: (body: SSOConfigUpdatePayload) =>
+    request<SSOConfig>("/api/v1/sso/config", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  getSSOAuthorizeUrl: (orgSlug: string) =>
+    request<SSOAuthorizeResult>(
+      `/api/v1/sso/${encodeURIComponent(orgSlug.trim().toLowerCase())}/authorize`,
+    ),
 };
 
 export { API_BASE };

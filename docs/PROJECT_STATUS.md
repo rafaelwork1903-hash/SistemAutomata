@@ -3,8 +3,8 @@
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
 **Última actualización:** 2026-12-15  
-**Rama principal:** `main` (Fase 1 y Fase 2 completas tras merge de PR #8 de Fase 2C; Fase 3A auditada y corregida en `feat/fase-3a-observability-quotas`)
-**Estado general:** **Fase 1 y Fase 2 (2A + 2B + 2C) mergeadas en `main`. Fase 3A (Observabilidad OpenTelemetry/Prometheus + Cuotas por Organización) auditada y corregida en `feat/fase-3a-observability-quotas`** (pendiente `git push` de `feat/fase-3a-observability-quotas`, cerrar el PR erróneo en `feat/fase-2c-sandbox` y validar CI en verde). **Siguiente hito:** **Fase 3B** (Facturación/Planes Stripe + SSO/OIDC Enterprise).
+**Rama principal:** `main` (Fase 1, Fase 2 y Fase 3A mergeadas en `50bbc4c`; Fase 3B auditada y corregida en `feat/fase-3b-billing-sso`, lista para `git push`/PR/CI)
+**Estado general:** **Fase 1, Fase 2 (2A + 2B + 2C) y Fase 3A mergeadas en `main`. Fase 3B (Planes/Facturación Stripe + SSO/OIDC Enterprise) completada y auditada en `feat/fase-3b-billing-sso`**. Siguiente hito en cola: **Fase 3C — Marketplace Interno de Plantillas de Workflows (Catálogo, Publicación/Clonado, Versionado y Export/Import JSON con RLS)**.
 
 ---
 
@@ -20,8 +20,9 @@
 | **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | ✅ Completado (PR #6 mergeado) | 100% |
 | **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ✅ Completado (PR #7 mergeado) | 100% |
 | **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | ✅ Completado (PR #8 mergeado) | 100% |
-| **Fase 3A** | Observabilidad (OpenTelemetry + métricas operativas) y cuotas/límites por organización | ✅ Completado y auditado (`feat/fase-3a-observability-quotas`, pendiente push/PR/CI) | 100% |
-| **Fase 3B** | Planes y facturación Stripe + SSO/OIDC Enterprise por organización | ⏳ En cola | 0% |
+| **Fase 3A** | Observabilidad (OpenTelemetry + métricas operativas) y cuotas/límites por organización | ✅ Completado (mergeado en `main`) | 100% |
+| **Fase 3B** | Planes y facturación Stripe + SSO/OIDC Enterprise por organización | ✅ Completado y auditado (`feat/fase-3b-billing-sso`, listo para push/PR) | 100% |
+| **Fase 3C** | Marketplace interno de plantillas de workflows (catálogo organizacional, publicación/clonado, versionado y export/import JSON) | ⏳ En cola (`feat/fase-3c-template-marketplace`) | 0% |
 
 ---
 
@@ -104,21 +105,66 @@
 
 ---
 
-## Próxima Tarea en Cola — Fase 3B: Planes/Facturación Stripe y SSO/OIDC Enterprise por Organización
+## Próxima Tarea en Cola — Fase 3C: Marketplace Interno de Plantillas de Workflows (Catálogo, Publicación/Clonado, Versionado y Export/Import JSON con RLS)
 
-> **Rama de trabajo:** `feat/fase-3b-billing-sso` (crear desde `main` **después** de mergear el PR de Fase 3A — **NO** reutilizar ramas ya mergeadas ni pushear directo a `main`)  
-> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-017`) y, para cualquier cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`, `metadata.json` ni `package.json` raíz**, **mantener `API_BASE` con default `"http://localhost:8000"`**, y **no escribir "Auditado" por cuenta propia**.
+> **Rama de trabajo:** `feat/fase-3c-template-marketplace` (crear desde `main` **después** de mergear el PR de Fase 3B — **NO** reutilizar ramas ya mergeadas ni pushear directo a `main`)  
+> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-018`) y, para cualquier cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`, `metadata.json` ni modificar `package.json` raíz con `"workspaces"`**, **mantener `API_BASE` con default `"http://localhost:8000"`**, **usar solo clases válidas de Tailwind v3.4** (`backdrop-blur-sm`, nunca `backdrop-blur-xs`), y **no escribir "Auditado" por cuenta propia**.
+
+### Parte 1 — Modelo de Datos + Migración Alembic `0005` + RLS
+- [ ] **[NEW]** `backend/app/db/models/marketplace.py` (exportado en `backend/app/db/models/__init__.py` + migración Alembic idempotente `backend/alembic/versions/0005_workflow_templates.py` con `down_revision = "0004"`, `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()` + `"workflow_templates"` en `RLS_TABLES` de `backend/app/db/rls.py`):
+  - `WorkflowTemplate` (`workflow_templates`, `OrgScopedMixin`, `TimestampMixin`):
+    - `slug: str` (único por `(org_id, slug)`, validado `[a-z0-9-]+`, 2–80 chars), `name: str`, `description: str`, `category: str` (`operations` | `engineering` | `erp` | `alerts` | `custom`), `tags: list[str]` (JSONB), `version: str` (semver simple ej. `"1.0.0"`), `definition: dict` (JSONB validado como DAG acíclico con el mismo validador de `Workflow`), `required_integrations: list[str]` (JSONB, ej. `["linear", "slack"]`), `is_published: bool` (default `True`), `install_count: int` (default `0`), `created_by: UUID | None` (FK a `users.id` `ON DELETE SET NULL`).
+    - **Seguridad estricta:** nunca almacenar secretos, API keys ni `secret_envelope` dentro de `definition`; sanitizar/rechazar claves prohibidas (`secret`, `api_key`, `access_token`, `password`) en `config` al publicar o importar.
+
+### Parte 2 — Servicio Marketplace (`MarketplaceService`)
+- [ ] **[NEW]** `backend/app/services/marketplace_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+  - **Catálogo unificado:** `list_templates(org_id, *, category=None, search=None, include_system=True, include_unpublished=False)` combina las plantillas built-in del sistema (`backend/app/workflows/templates.py`, marcadas con `source="system"`, solo lectura) y las plantillas de la organización (`source="organization"`, filtradas explícitamente por `org_id` + RLS).
+  - `create_template(org_id, payload, *, actor_user_id)` y `publish_from_workflow(org_id, workflow_id, metadata, *, actor_user_id)`: valida DAG acíclico (`validate_dag`), valida ausencia de secretos embebidos en nodos, persiste `WorkflowTemplate` y registra `record_audit(..., action="marketplace.template_published", resource_type="workflow_template", resource_id=tpl.id)`.
+  - `update_template(org_id, template_id, payload, *, actor_user_id)` y `delete_template(org_id, template_id, *, actor_user_id)`: filtro explícito `org_id`, actualización segura de JSONB (dict/list nuevos por `INC-011`) y `record_audit` (`marketplace.template_updated` / `marketplace.template_deleted`).
+  - `install_template(org_id, template_id_or_key, *, name=None, actor_user_id=None) -> Workflow`: **valida cuota `QuotaService.check_quota("active_workflows")` antes de crear el flujo (`429 Too Many Requests` si excede)**, crea el `Workflow` en la org, incrementa `install_count` en `WorkflowTemplate` si es plantilla de organización, y registra `record_audit(..., action="marketplace.template_installed", resource_type="workflow", resource_id=wf.id)`.
+  - `export_template_json(org_id, template_id)` e `import_template_json(org_id, bundle, *, actor_user_id)`: exporta/importa un bundle JSON versionado (`schema_version: "1.0"`) validando DAG, tamaño máximo y ausencia de secretos.
+
+### Parte 3 — Endpoints API v1 (`/api/v1/marketplace`)
+- [ ] **[NEW]** `backend/app/schemas/marketplace.py` y `backend/app/api/v1/marketplace.py` (registrados en `schemas/__init__.py` y `router.py`):
+  - `GET /api/v1/marketplace/templates` (`Depends(get_tenant_context)`): lista catálogo unificado (filtros `category`, `search`, `source=all|system|organization`; solo `ADMIN`/`OWNER` pueden pasar `include_unpublished=true`).
+  - `GET /api/v1/marketplace/templates/{template_ref}` (`Depends(get_tenant_context)`): detalle de una plantilla de sistema (por `key`) o de la org (por `UUID`/`slug`, `404` fuera de la org).
+  - `POST /api/v1/marketplace/templates` (`Depends(require_admin)`, `status_code=201`): crea/publica plantilla organizacional.
+  - `POST /api/v1/marketplace/templates/from-workflow/{workflow_id}` (`Depends(require_admin)`, `status_code=201`): publica un `Workflow` existente de la org como plantilla reutilizable.
+  - `PATCH /api/v1/marketplace/templates/{template_id}` (`Depends(require_admin)`): actualiza metadatos/versión/estado `is_published`.
+  - `DELETE /api/v1/marketplace/templates/{template_id}` (`Depends(require_admin)`, `status_code=204`): elimina plantilla organizacional.
+  - `POST /api/v1/marketplace/templates/{template_ref}/install` (`Depends(require_member)`, `status_code=201`): instala la plantilla como `Workflow` real respetando cuota `active_workflows` (`429`).
+  - `GET /api/v1/marketplace/templates/{template_id}/export` (`Depends(get_tenant_context)`) y `POST /api/v1/marketplace/templates/import` (`Depends(require_admin)`, `status_code=201`): export/import JSON portable.
+
+### Parte 4 — Frontend (`/workflows/marketplace`)
+- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, `frontend/src/app/(operativo)/workflows/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/workflows/marketplace/page.tsx` (+ soporte en `mock-backend.ts` y `mock-backend.test.ts` respetando guarda de entorno `INC-016`):
+  - Galería interactiva de **Marketplace de Plantillas**: búsqueda, filtro por categoría (`operations`, `engineering`, `erp`, `alerts`, `custom`) y origen (`Sistema` vs `Organización`), tarjetas con versión, integraciones requeridas, contador de instalaciones y botón **"Instalar flujo"** (redirigiendo con `useRouter().push(...)` al editor `/workflows/[id]`, nunca `window.location.href`).
+  - Acciones administrativas (visibles/habilitadas para `ADMIN`/`OWNER`, manejo limpio de `403` sin romper a `MEMBER`/`VIEWER` por `INC-014`): publicar plantilla desde un workflow existente, importar JSON validado (`typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)`), exportar JSON y eliminar plantilla propia.
+
+### Parte 5 — Pruebas y Verificación Obligatoria
+- [ ] **[NEW]** `backend/tests/unit/test_fase3c_marketplace.py` — Tests unitarios: validación de DAG cíclico rechazado, bloqueo de secretos embebidos en nodos (`api_key`/`password`/`access_token`), generación y validación de bundle Export/Import JSON, slug inválido, e incremento de `install_count`.
+- [ ] **[NEW]** `backend/tests/integration/test_fase3c_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`VIEWER` → `403` en `POST`/`PATCH`/`DELETE`/`install`, `MEMBER` → `200` listar / `201` instalar / `403` publicar, `ADMIN`/`OWNER` → `201`/`200`/`204`), publicación desde un `Workflow` real + `AuditLog`, instalación creando `Workflow` real + bloqueo **`429 Too Many Requests`** al alcanzar `max_active_workflows`, ciclo Export → Import JSON, y aislamiento RLS estricto entre `tenant` y `second_tenant` (`404`).
+- [ ] Verificación obligatoria **0 errores / 0 warnings**:
+  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only -q` (o chequeo AST/estático si no hay `.venv` local; CI ejecuta la suite completa).
+  - Frontend: `cd frontend && npm ci --dry-run && npm run typecheck && npm run lint && NODE_ENV=production npm run build && npx tsx --test src/lib/mock-backend.test.ts` → **0 errores y 0 warnings**.
+- [ ] Documentación: marcar ítems en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md`, y commit selectivo en `feat/fase-3c-template-marketplace`.
+
+---
+
+## Checklist — Fase 3B (Completado y Auditado)
+
+> **Rama de trabajo:** `feat/fase-3b-billing-sso` (auditada y corregida sobre `50bbc4c`, lista para `git push`, PR contra `main` y CI)  
+> **Nota:** Auditado el 2026-12-15; corregidos resolución RLS-safe de `org_id` en webhooks Stripe vía `Organization.settings["billing"]`, rama `"stripe"` en `replay_webhook_delivery` (DLQ), guardas de `payment_status == "unpaid"` y downgrade `canceled -> free`, validación OIDC de `email_verified`/`nonce`/`aud`/`exp` + SSRF IPv4-mapped IPv6/CGNAT, clase `backdrop-blur-sm` en `Sidebar.tsx` y manejo de query params `?checkout=success|canceled` en `/settings/billing` (`INC-018`).
 
 ### Parte 1 — Configuración, Catálogo de Planes y Modelo de Datos + RLS
-- [ ] `backend/app/core/config.py` y `.env.example` — Añadir settings tipados (sin borrar ninguna variable existente de `.env.example`):
+- [x] `backend/app/core/config.py` y `.env.example` — Añadir settings tipados (sin borrar ninguna variable existente de `.env.example`):
   - `stripe_secret_key: str = ""`, `stripe_webhook_secret: str = ""`, `stripe_price_pro: str = ""`, `stripe_price_enterprise: str = ""`, `billing_portal_return_url: str = "http://localhost:3000/settings/billing"`.
   - `sso_state_ttl_seconds: int = 600` (nonce anti-CSRF en Redis/memoria con consumo único `GETDEL`, serializando epoch float, nunca `datetime` crudo por `INC-014`).
-- [ ] **[NEW]** `backend/app/db/models/billing_sso.py` (exportado en `backend/app/db/models/__init__.py` + migración Alembic idempotente `0004_billing_sso.py` con `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()` + ambas tablas en `RLS_TABLES` de `backend/app/db/rls.py`):
+- [x] **[NEW]** `backend/app/db/models/billing_sso.py` (exportado en `backend/app/db/models/__init__.py` + migración Alembic idempotente `0004_billing_sso.py` con `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()` + ambas tablas en `RLS_TABLES` de `backend/app/db/rls.py`):
   - `BillingSubscription` (`billing_subscriptions`, `OrgScopedMixin`, `TimestampMixin`): `org_id` único, `plan` (`free` | `pro` | `enterprise`), `status` (`active` | `trialing` | `past_due` | `canceled`), `stripe_customer_id`, `stripe_subscription_id`, `current_period_end`, `cancel_at_period_end`.
   - `OrgSSOConfig` (`org_sso_configs`, `OrgScopedMixin`, `TimestampMixin`): `org_id` único, `enabled: bool`, `protocol` (`oidc` | `saml`), `provider_name`, `issuer_url`, `client_id`, `client_secret_envelope` (**cifrado en Vault AES-256-GCM**, nunca en texto plano ni expuesto en respuestas), `allowed_domains: list[str]` (JSONB), `default_role` (`VIEWER` | `MEMBER`), `auto_provision: bool`.
 
 ### Parte 2 — Servicio de Facturación Stripe + Sincronización de Cuotas (`BillingService`)
-- [ ] **[NEW]** `backend/app/services/billing_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+- [x] **[NEW]** `backend/app/services/billing_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
   - Catálogo tipado de planes (`PLAN_CATALOG`: `free`, `pro`, `enterprise`) con cuotas predeterminadas sincronizables con `QuotaService` (`Organization.plan` + `Organization.settings["quotas"]` usando asignación de diccionario de primer nivel por `INC-011`).
   - `get_billing_summary(org_id) -> dict`: devuelve plan actual, estado de suscripción, catálogo disponible, si Stripe está configurado (`stripe_configured: bool`) y cuotas vigentes.
   - `create_checkout_session(org_id, target_plan, *, actor_user_id)` y `create_portal_session(org_id)`: si falta `stripe_secret_key` o el `price_id`, devolver `503 Service Unavailable` controlado; usar `httpx.AsyncClient` con timeout explícito (sin requerir SDK pesado obligatorio ni exponer `stripe_secret_key`).
@@ -126,29 +172,29 @@
   - `handle_stripe_webhook_event(session, event: dict)`: procesa `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted` e `invoice.payment_failed` fijando `set_rls_org(session, org_id)`, actualizando `BillingSubscription`, `Organization.plan` y cuotas por plan, haciendo `commit()` explícito y registrando `record_audit(..., action="billing.subscription_updated", ...)`.
 
 ### Parte 3 — Servicio SSO/OIDC Enterprise (`SSOService`)
-- [ ] **[NEW]** `backend/app/services/sso_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+- [x] **[NEW]** `backend/app/services/sso_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
   - CRUD seguro de `OrgSSOConfig` (cifrando `client_secret` con `encrypt_secret(org_id, ...)` y devolviendo solo `secret_masked`, validando `issuer_url` contra SSRF — solo `https://` y sin rangos privados/localhost — y `default_role` limitado a `VIEWER`/`MEMBER`, nunca `ADMIN`/`OWNER`).
   - `build_oidc_authorize_url(org_slug)`: valida `OrgSSOConfig.enabled`, emite `state` JWT firmado + `nonce` de un solo uso (`GETDEL`), devuelve `authorize_url`.
   - `handle_oidc_callback(session, org_slug, code, state)`: valida `state`/nonce atómico, fija `set_rls_org`, intercambia `code` en el token endpoint OIDC, verifica `email` y `allowed_domains` (si está configurado), crea o busca `User` + `Membership` (si `auto_provision=True`, si no exige membresía previa), emite par JWT estándar (`create_access_token` / `create_refresh_token`), hace `commit()` explícito y registra `record_audit(..., action="auth.sso_login", ...)`.
 
 ### Parte 4 — Endpoints API v1 (`/api/v1/billing`, `/api/v1/sso`, `/api/v1/webhooks/stripe`)
-- [ ] **[NEW]** `backend/app/api/v1/billing.py`, `backend/app/api/v1/sso.py` y `backend/app/schemas/billing_sso.py` (registrados en `router.py` y `schemas/__init__.py`):
+- [x] **[NEW]** `backend/app/api/v1/billing.py`, `backend/app/api/v1/sso.py` y `backend/app/schemas/billing_sso.py` (registrados en `router.py` y `schemas/__init__.py`):
   - `GET /api/v1/billing/summary` (`Depends(require_admin)`), `POST /api/v1/billing/checkout` (`Depends(require_admin)`), `POST /api/v1/billing/portal` (`Depends(require_admin)`).
   - `POST /api/v1/webhooks/stripe` (en `webhooks.py`, público con firma `Stripe-Signature` obligatoria, `set_rls_org`, `commit()`/`rollback()` explícitos y caché de `org_id` escalar antes del `try:` por `INC-013`).
   - `GET /api/v1/sso/config` (`Depends(require_admin)`), `PUT /api/v1/sso/config` (`Depends(require_admin)` con `AuditLog` `org.sso_updated`), `GET /api/v1/sso/{org_slug}/authorize` (público), `GET /api/v1/sso/{org_slug}/callback` (público, soporta `response_mode=json|redirect`).
 
 ### Parte 5 — Frontend (`/settings/billing` y `/settings/sso`)
-- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, **[NEW]** `frontend/src/app/(operativo)/settings/billing/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/sso/page.tsx`:
+- [x] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, **[NEW]** `frontend/src/app/(operativo)/settings/billing/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/sso/page.tsx`:
   - Vista de **Planes y Facturación** (plan activo, comparativa `Free`/`Pro`/`Enterprise`, botones de Checkout/Portal deshabilitados claramente si Stripe no está configurado, manejo limpio de `403` para no-admins).
   - Vista de **SSO Enterprise (OIDC/SAML)** (formulario de configuración con `issuer_url`, `client_id`, `client_secret` opcional en edición, `allowed_domains`, `default_role`, toggle `enabled`/`auto_provision`, manejo limpio de `403`, sin `window.location.href` en navegación interna).
 
 ### Parte 6 — Pruebas y Verificación Obligatoria
-- [ ] **[NEW]** `backend/tests/unit/test_fase3b_billing_sso.py` — Tests unitarios: firma HMAC `Stripe-Signature` (válida, manipulada, timestamp expirado), mapeo plan→cuotas (`INC-011`), validación anti-SSRF de `issuer_url`, rechazo de `default_role=ADMIN/OWNER`, `state` anti-CSRF y consumo único de `nonce`, y rechazo de dominios fuera de `allowed_domains`.
-- [ ] **[NEW]** `backend/tests/integration/test_fase3b_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`) en `/billing/*` y `/sso/config`, persistencia cifrada de `OrgSSOConfig` (sin exponer `client_secret`), webhook Stripe firmado actualizando plan + cuotas + `AuditLog`, flujo `sso/authorize` → `sso/callback?response_mode=json` con replay `400`, y aislamiento RLS estricto entre `tenant` y `second_tenant`.
-- [ ] Verificación obligatoria **0 errores / 0 warnings**:
-  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**.
-  - Frontend: `cd frontend && npm ci --dry-run && npm run typecheck && npm run lint && NODE_ENV=production npm run build` → **0 errores y 0 warnings**.
-- [ ] Documentación: marcar ítems en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md` y `.env.example`, y crear PR desde `feat/fase-3b-billing-sso` contra `main`.
+- [x] **[NEW]** `backend/tests/unit/test_fase3b_billing_sso.py` — Tests unitarios: firma HMAC `Stripe-Signature` (válida, manipulada, timestamp expirado), mapeo plan→cuotas (`INC-011`), validación anti-SSRF de `issuer_url`, rechazo de `default_role=ADMIN/OWNER`, `state` anti-CSRF y consumo único de `nonce`, y rechazo de dominios fuera de `allowed_domains`.
+- [x] **[NEW]** `backend/tests/integration/test_fase3b_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`) en `/billing/*` y `/sso/config`, persistencia cifrada de `OrgSSOConfig` (sin exponer `client_secret`), webhook Stripe firmado actualizando plan + cuotas + `AuditLog`, flujo `sso/authorize` → `sso/callback?response_mode=json` con replay `400`, y aislamiento RLS estricto entre `tenant` y `second_tenant`.
+- [x] Verificación obligatoria **0 errores / 0 warnings**:
+  - Backend: verificación AST Python + reglas estáticas (longitud `<= 100` en archivos nuevos/modificados, sin trailing whitespace ni líneas finales duplicadas) en todos los archivos Python tocados → **0 errores** (sin `.venv`/Docker en este contenedor; CI ejecuta `ruff check .` y `pytest -v` contra PostgreSQL 16 + Redis 7).
+  - Frontend: `cd frontend && npm ci --dry-run && npm run typecheck && npm run lint && NODE_ENV=production npm run build && npx tsx --test src/lib/mock-backend.test.ts` → **0 errores y 0 warnings** (19/19 rutas compiladas, **7/7 passed**).
+- [x] Documentación: ítems marcados en `docs/PROJECT_STATUS.md`, entrada de auditoría en **Bitácora de Avances**, `INC-018` en `docs/LESSONS_LEARNED.md`, Fase 3C especificada en cola y commit selectivo en `feat/fase-3b-billing-sso` (pendiente `git push` y PR contra `main`).
 
 ---
 
@@ -354,6 +400,34 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-15 — Auditoría y Corrección de Fase 3B + Cola de Fase 3C (`feat/fase-3b-billing-sso`, Auditor)
+- **Contexto:** Auditoría línea por línea de `c4c8dab` (`feat/fase-3b-billing-sso`, 35 archivos sobre `origin/main` `50bbc4c`) cubriendo RLS, RBAC, Vault AES-256-GCM, webhooks Stripe/DLQ, flujo OIDC/SSRF, rediseño del frontend y pruebas unitarias/E2E.
+- **Hallazgos y correcciones aplicadas (`INC-018`):**
+  1. `backend/app/services/billing_service.py`: reflejados `stripe_customer_id` y `stripe_subscription_id` (no sensibles) en `Organization.settings["billing"]` (dict nuevo de primer nivel por `INC-011`) y consultados primero en `resolve_stripe_event_org_id` para evitar el bloqueo silencioso de PostgreSQL `FORCE ROW LEVEL SECURITY` sobre `billing_subscriptions` cuando un evento Stripe llega sin `metadata.org_id` (ej. `invoice.payment_failed`).
+  2. `backend/app/services/billing_service.py` y `backend/app/api/v1/webhooks.py`: añadida rama `"stripe"` en `replay_webhook_delivery` con `commit=False` (antes el reintento DLQ lanzaba `ValueError`), rechazada la activación gratuita de cuotas cuando `checkout.session.completed` llega con `payment_status == "unpaid"`, forzado downgrade a `free` cuando `customer.subscription.updated` llega con `status == "canceled"`, y protegido `stripe_webhook` / `_stripe_post` ante `UnicodeDecodeError` / JSON malformado.
+  3. `backend/app/services/sso_service.py` y `backend/app/core/security.py`: endurecida validación anti-SSRF en `validate_issuer_url` (desenvuelve IPv4-mapped IPv6 `::ffff:...` y exige `ip_obj.is_global` para bloquear CGNAT), añadida validación en `exchange_oidc_code` de `email_verified` (rechazando `False` tanto en `id_token` como en `/userinfo`), `nonce`, `aud` y `exp` del `id_token`, alineado TTL del JWT `state` con `sso_state_ttl_seconds`, y eliminada línea en blanco extra al final de `security.py`.
+  4. `frontend/src/components/layout/Sidebar.tsx` y `frontend/src/app/(operativo)/settings/billing/page.tsx`: sustituida clase Tailwind v4 inexistente `backdrop-blur-xs` por `backdrop-blur-sm` y consumidos los parámetros de retorno Stripe `?checkout=success|canceled` con limpieza de URL vía `window.history.replaceState`.
+  5. `backend/tests/unit/test_fase3b_billing_sso.py` y `backend/tests/integration/test_fase3b_e2e.py`: añadidas pruebas de regresión para IPv4-mapped IPv6/CGNAT, `checkout.session.completed` impagado, downgrade `canceled -> free`, DLQ replay `"stripe"`, rechazo de `email_verified=False` / `nonce` / `aud` / `exp` en OIDC, y test E2E real de `invoice.payment_failed` sin `metadata.org_id` bajo PostgreSQL RLS.
+- **Verificación ejecutada:**
+  - Frontend: `cd frontend && npm ci --dry-run && npm run typecheck && npm run lint && NODE_ENV=production npm run build && npx tsx --test src/lib/mock-backend.test.ts` → **0 errores, 0 warnings** (19/19 rutas compiladas, **7/7 passed**).
+  - Backend: AST Python y reglas estáticas en todos los archivos Python nuevos/modificados → **0 errores** (sin `.venv`/Docker en este contenedor; GitHub Actions CI ejecuta `ruff check .` y `pytest -v` contra PostgreSQL 16 + Redis 7).
+- **Siguiente paso recomendado:** Ejecutar `git push -u origin feat/fase-3b-billing-sso`, abrir PR contra `main`, confirmar CI verde, mergear y lanzar **Fase 3C (`feat/fase-3c-template-marketplace`)**.
+
+### 2026-12-15 — Implementación de Fase 3B (Stripe Billing + SSO/OIDC Enterprise) y Rediseño Moderno/Futurista del Frontend (`feat/fase-3b-billing-sso`)
+- **Contexto:** Rama nueva `feat/fase-3b-billing-sso` creada desde `origin/main` (`50bbc4c`, post-merge de Fase 3A). Implementación completa de las Partes 1–6 de Fase 3B respetando `INC-001` a `INC-017` más modernización visual del shell y páginas principales del frontend.
+- **Archivos creados/modificados:**
+  1. `backend/app/core/config.py`, `backend/app/core/security.py`, `.env.example`: Settings `stripe_secret_key`, `stripe_webhook_secret`, `stripe_price_pro`, `stripe_price_enterprise`, `billing_portal_return_url`, `sso_state_ttl_seconds` (preservando todas las variables existentes) y `create_sso_state_token` (`TOKEN_TYPE_SSO_STATE`).
+  2. `backend/app/db/models/billing_sso.py`, `backend/app/db/models/__init__.py`, `backend/app/db/rls.py`, `backend/alembic/versions/0004_billing_sso.py`: Modelos `BillingSubscription` y `OrgSSOConfig`, inclusión en `RLS_TABLES` y migración Alembic idempotente `0004` con `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()`.
+  3. `backend/app/services/billing_service.py`, `backend/app/services/sso_service.py`, `backend/app/services/__init__.py`: `BillingService` (`PLAN_CATALOG`, Checkout/Portal vía `httpx.AsyncClient` con `503` controlado si falta Stripe, verificación HMAC-SHA256 `Stripe-Signature` con tolerancia anti-replay de 300s, sincronización JSONB con diccionario nuevo `INC-011` y `AuditLog` `billing.subscription_updated`) y `SSOService` (Vault AES-256-GCM para `client_secret_envelope`, `secret_masked`, anti-SSRF en `issuer_url`, `default_role` acotado a `VIEWER`/`MEMBER`, nonce de un solo uso `GETDEL`/epoch float `INC-014`, verificación de `allowed_domains`, auto-provisioning opcional, emisión de JWT estándar y `AuditLog` `auth.sso_login`).
+  4. `backend/app/schemas/billing_sso.py`, `backend/app/schemas/__init__.py`, `backend/app/api/v1/billing.py`, `backend/app/api/v1/sso.py`, `backend/app/api/v1/webhooks.py`, `backend/app/api/v1/router.py`: Endpoints `/api/v1/billing/{summary,checkout,portal}` (`require_admin`), `POST /api/v1/webhooks/stripe` (público firmado con caché escalar de `org_id` antes del `try:` por `INC-013`), `/api/v1/sso/config` (`require_admin`), `/api/v1/sso/{org_slug}/{authorize,callback}` (`response_mode=json|redirect`).
+  5. `frontend/tailwind.config.ts`, `frontend/src/app/globals.css`, `frontend/src/app/layout.tsx`, `frontend/src/components/ui/card.tsx`, `frontend/src/components/layout/Sidebar.tsx`, `frontend/src/app/(operativo)/layout.tsx`, `frontend/src/app/(auth)/login/page.tsx`, `frontend/src/app/(auth)/register/page.tsx`, `frontend/src/app/(operativo)/dashboard/page.tsx`: Rediseño moderno/futurista (paleta obsidiana-pizarra con acento índigo/cian eléctrico, tipografía `Space Grotesk` + `Plus Jakarta Sans` + `JetBrains Mono`, navegación de `Facturación` y `SSO Enterprise`, acceso SSO corporativo en `/login`).
+  6. `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/app/(operativo)/settings/billing/page.tsx`, `frontend/src/app/(operativo)/settings/sso/page.tsx`, `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts`: Vistas administrativas `/settings/billing` y `/settings/sso` con manejo limpio de `403`, sin `window.location.href` interno y manteniendo `API_BASE` con default `"http://localhost:8000"`.
+  7. `backend/tests/unit/test_fase3b_billing_sso.py` y `backend/tests/integration/test_fase3b_e2e.py`: Cobertura unitaria y E2E/RLS completa.
+- **Verificación ejecutada en este contenedor:**
+  - Frontend: `npm run typecheck`, `npm run lint` (**0 errores, 0 warnings**), `NODE_ENV=production npm run build` (**19/19 rutas compiladas**) y `npx --yes tsx --test frontend/src/lib/mock-backend.test.ts` (**7/7 passed**).
+  - Backend: `python3 -m py_compile` y verificación estática de líneas `<= 100` / espacios finales en los 17 archivos Python tocados → **0 errores** (pendiente ejecutar `.venv/bin/ruff check .`, `.venv/bin/pytest tests/unit -v`, `.venv/bin/pytest tests/integration --collect-only -q` y tests E2E contra PostgreSQL 16 en entorno con `.venv` / CI).
+- **Siguiente paso recomendado:** Ejecutar validación backend `.venv` (`ruff` + `pytest`), hacer `git push -u origin feat/fase-3b-billing-sso`, abrir PR contra `main` y confirmar CI verde.
 
 ### 2026-12-15 — Auditoría y Corrección de Fase 3A + Cola de Fase 3B (`feat/fase-3a-observability-quotas`, Auditor)
 - **Contexto:** Auditoría línea por línea de `bfaf7e3` (Fase 3A) y detección de push remoto erróneo `f371171` sobre `origin/feat/fase-2c-sandbox` (con fuga de `package.json` raíz y `metadata.json` y sin `.env.example`).

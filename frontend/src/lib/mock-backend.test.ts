@@ -221,3 +221,86 @@ test("observability summary and quota updates enforce 429 limits", () => {
   });
   assert.equal(allowedWorkflow.status, 201);
 });
+
+test("billing summary returns plan catalog and SSO config enforces anti-SSRF and role bounds", () => {
+  const store = createMockBackendStore();
+  const loginRes = call(store, "POST", "auth/login", {
+    body: { email: "admin@sistemautomata.com", password: "password123" },
+  });
+  const token = (loginRes.body as TokenPair).access_token;
+
+  const billingRes = call(store, "GET", "billing/summary", { token });
+  assert.equal(billingRes.status, 200);
+  const billingBody = billingRes.body as {
+    plan: string;
+    stripe_configured: boolean;
+    plans: { id: string }[];
+  };
+  assert.equal(billingBody.stripe_configured, false);
+  assert.equal(billingBody.plans.length, 3);
+
+  const checkoutRes = call(store, "POST", "billing/checkout", {
+    token,
+    body: { plan: "pro" },
+  });
+  assert.equal(checkoutRes.status, 503);
+
+  // Reject SSRF issuer_url and ADMIN default_role
+  const ssrfRes = call(store, "PUT", "sso/config", {
+    token,
+    body: {
+      enabled: true,
+      protocol: "oidc",
+      issuer_url: "https://169.254.169.254/latest",
+      client_id: "cid-1",
+      default_role: "MEMBER",
+    },
+  });
+  assert.equal(ssrfRes.status, 400);
+
+  const adminRoleRes = call(store, "PUT", "sso/config", {
+    token,
+    body: {
+      enabled: true,
+      protocol: "oidc",
+      issuer_url: "https://idp.acme.com",
+      client_id: "cid-1",
+      default_role: "ADMIN",
+    },
+  });
+  assert.equal(adminRoleRes.status, 400);
+
+  // Valid SSO config masks client_secret and enables public authorize
+  const saveRes = call(store, "PUT", "sso/config", {
+    token,
+    body: {
+      enabled: true,
+      protocol: "oidc",
+      provider_name: "Okta",
+      issuer_url: "https://idp.acme.com/oauth2/default",
+      client_id: "okta-client-1",
+      client_secret: "super-secret-value-9988",
+      allowed_domains: ["acme.com"],
+      default_role: "VIEWER",
+      auto_provision: true,
+    },
+  });
+  assert.equal(saveRes.status, 200);
+  const saved = saveRes.body as {
+    org_slug: string;
+    has_client_secret: boolean;
+    secret_masked: string;
+  };
+  assert.equal(saved.has_client_secret, true);
+  assert.ok(!saved.secret_masked.includes("super-secret-value"));
+  assert.ok(saved.secret_masked.endsWith("9988"));
+
+  const authzRes = call(store, "GET", `sso/${saved.org_slug}/authorize`);
+  assert.equal(authzRes.status, 200);
+  assert.ok(
+    (authzRes.body as { authorize_url: string }).authorize_url.startsWith(
+      "https://idp.acme.com/oauth2/default/authorize?",
+    ),
+  );
+});
+

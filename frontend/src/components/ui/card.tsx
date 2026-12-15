@@ -8,7 +8,7 @@ export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
     <div
       {...props}
       className={cn(
-        "rounded-xl border border-line bg-surface-raised shadow-card",
+        "rounded-2xl border border-line/90 bg-surface-raised/90 shadow-card backdrop-blur-sm transition-colors",
         className,
       )}
     />
@@ -24,7 +24,7 @@ export function CardTitle({ className, ...props }: React.HTMLAttributes<HTMLHead
     <h3
       {...props}
       className={cn(
-        "text-2xl font-semibold leading-none tracking-tight text-zinc-100",
+        "font-display text-xl font-semibold leading-tight tracking-tight text-slate-100",
         className,
       )}
     />

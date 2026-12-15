@@ -6,6 +6,8 @@ import crypto from "node:crypto";
 import type {
   AgentRun,
   Approval,
+  BillingPlanId,
+  BillingSummary,
   Integration,
   LLMProfile,
   MembershipDetailed,
@@ -14,11 +16,16 @@ import type {
   ObservabilitySummary,
   OrgQuotas,
   OrganizationRead,
+  PlanCatalogItem,
   Provider,
   QuotaLimits,
   Role,
+  SSOConfig,
+  SSODefaultRole,
+  SSOProtocol,
   SandboxRun,
   SandboxStatus,
+  SubscriptionStatus,
   Task,
   TaskPriority,
   TaskStatus,
@@ -81,6 +88,18 @@ export interface MockBackendStore {
   notifications: Map<string, NotificationRead>;
   integrations: Map<string, Integration>;
   sandboxRuns: Map<string, SandboxRun>;
+  billingSubscriptions: Map<
+    string,
+    {
+      plan: BillingPlanId;
+      status: SubscriptionStatus;
+      stripe_customer_id: string | null;
+      stripe_subscription_id: string | null;
+      current_period_end: string | null;
+      cancel_at_period_end: boolean;
+    }
+  >;
+  ssoConfigs: Map<string, SSOConfig>;
   pushSubscriptions: Map<string, { id: string; userId: string; endpoint: string }>;
   listeners: Set<RealtimeListener>;
 }
@@ -484,6 +503,8 @@ export function createMockBackendStore(): MockBackendStore {
     notifications: new Map(),
     integrations: new Map(),
     sandboxRuns: new Map(),
+    billingSubscriptions: new Map(),
+    ssoConfigs: new Map(),
     pushSubscriptions: new Map(),
     listeners: new Set(),
   };
@@ -675,6 +696,42 @@ export function dispatchApiRequest(
   const seg = req.pathSegments;
   const body = asObj(req.body);
   const resource = seg[0] ?? "";
+
+  // ---------------- PUBLIC SSO AUTHORIZE (FASE 3B) ----------------
+  if (resource === "sso" && seg.length === 3 && seg[2] === "authorize" && method === "GET") {
+    const slug = seg[1].trim().toLowerCase();
+    const org = [...store.organizations.values()].find((o) => o.slug.toLowerCase() === slug);
+    if (!org || !org.is_active) {
+      return { status: 404, body: { detail: "Organization not found or inactive" } };
+    }
+    const cfg = store.ssoConfigs.get(org.id);
+    if (!cfg || !cfg.enabled) {
+      return { status: 404, body: { detail: "Enterprise SSO is not enabled for this organization" } };
+    }
+    if (cfg.protocol !== "oidc") {
+      return { status: 400, body: { detail: "Only OIDC authorize flows are supported on this endpoint" } };
+    }
+    const state = `sso_${crypto.randomBytes(12).toString("hex")}`;
+    const nonce = crypto.randomBytes(12).toString("hex");
+    const qs = new URLSearchParams({
+      client_id: cfg.client_id,
+      redirect_uri: cfg.callback_url,
+      response_type: "code",
+      scope: "openid email profile",
+      state,
+      nonce,
+    }).toString();
+    return {
+      status: 200,
+      body: {
+        org_slug: org.slug,
+        provider_name: cfg.provider_name || "OIDC",
+        authorize_url: `${cfg.issuer_url.replace(/\/+$/, "")}/authorize?${qs}`,
+        state,
+        expires_in: 600,
+      },
+    };
+  }
 
   // ---------------- AUTH ----------------
   if (resource === "auth") {
@@ -1774,6 +1831,243 @@ export function dispatchApiRequest(
     }
 
     return { status: 404, body: { detail: "Ruta de observabilidad no encontrada." } };
+  }
+
+  // ---------------- BILLING & STRIPE (FASE 3B) ----------------
+  if (resource === "billing") {
+    const membership = [...store.memberships.values()].find(
+      (m) => m.org_id === orgId && m.user_id === session.userId,
+    );
+    const role = membership?.role ?? "VIEWER";
+    if (role !== "OWNER" && role !== "ADMIN") {
+      return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+    }
+    const org = store.organizations.get(orgId);
+    if (!org) return { status: 404, body: { detail: "Organization not found" } };
+
+    const sub = store.billingSubscriptions.get(orgId) ?? {
+      plan: (["free", "pro", "enterprise"].includes(org.plan) ? org.plan : "free") as BillingPlanId,
+      status: "active" as SubscriptionStatus,
+      stripe_customer_id: null,
+      stripe_subscription_id: null,
+      current_period_end: null,
+      cancel_at_period_end: false,
+    };
+
+    if (seg[1] === "summary" && seg.length === 2 && method === "GET") {
+      const quotasData = buildOrgQuotas(store, orgId);
+      const catalog: PlanCatalogItem[] = [
+        {
+          id: "free",
+          name: "Free",
+          tagline: "Operación base para equipos evaluando agentes autónomos",
+          monthly_price_usd: 0,
+          quotas: {
+            max_agent_runs_per_month: 500,
+            max_llm_tokens_per_month: 2_000_000,
+            max_sandbox_runs_per_month: 100,
+            max_active_workflows: 50,
+          },
+          features: [
+            "500 ejecuciones de agentes / mes",
+            "2M tokens LLM / mes",
+            "100 ejecuciones de sandbox Docker / mes",
+            "Hasta 50 workflows activos",
+          ],
+          is_current: sub.plan === "free",
+          checkout_available: false,
+        },
+        {
+          id: "pro",
+          name: "Pro",
+          tagline: "Escala operativa para equipos de producto y operaciones",
+          monthly_price_usd: 79,
+          quotas: {
+            max_agent_runs_per_month: 5_000,
+            max_llm_tokens_per_month: 20_000_000,
+            max_sandbox_runs_per_month: 1_000,
+            max_active_workflows: 250,
+          },
+          features: [
+            "5,000 ejecuciones de agentes / mes",
+            "20M tokens LLM / mes",
+            "1,000 ejecuciones de sandbox Docker / mes",
+            "Hasta 250 workflows activos",
+            "Soporte prioritario y portal Stripe",
+          ],
+          is_current: sub.plan === "pro",
+          checkout_available: false,
+        },
+        {
+          id: "enterprise",
+          name: "Enterprise",
+          tagline: "Capacidad ilimitada, SSO/OIDC corporativo y gobierno estricto",
+          monthly_price_usd: 299,
+          quotas: {
+            max_agent_runs_per_month: 0,
+            max_llm_tokens_per_month: 0,
+            max_sandbox_runs_per_month: 0,
+            max_active_workflows: 0,
+          },
+          features: [
+            "Ejecuciones, tokens y sandboxes ilimitados (0 = sin límite)",
+            "Workflows activos ilimitados",
+            "Enterprise SSO (OIDC / SAML) por organización",
+            "Aislamiento RLS + auditoría forense completa",
+          ],
+          is_current: sub.plan === "enterprise",
+          checkout_available: false,
+        },
+      ];
+
+      const summary: BillingSummary = {
+        org_id: orgId,
+        plan: sub.plan,
+        status: sub.status,
+        stripe_customer_id: sub.stripe_customer_id,
+        stripe_subscription_id: sub.stripe_subscription_id,
+        current_period_end: sub.current_period_end,
+        cancel_at_period_end: sub.cancel_at_period_end,
+        stripe_configured: false,
+        portal_available: false,
+        configured_prices: { pro: false, enterprise: false },
+        period: quotasData.period,
+        quotas: quotasData.quotas,
+        usage: quotasData.usage,
+        utilization: quotasData.utilization,
+        plans: catalog,
+      };
+      return { status: 200, body: summary };
+    }
+
+    if (seg[1] === "checkout" && seg.length === 2 && method === "POST") {
+      return {
+        status: 503,
+        body: {
+          detail:
+            "Stripe billing is not configured on this server (missing STRIPE_SECRET_KEY or plan price ID)",
+        },
+      };
+    }
+
+    if (seg[1] === "portal" && seg.length === 2 && method === "POST") {
+      return {
+        status: 503,
+        body: {
+          detail: "Stripe billing is not configured on this server (missing STRIPE_SECRET_KEY)",
+        },
+      };
+    }
+
+    return { status: 404, body: { detail: "Ruta de facturación no encontrada." } };
+  }
+
+  // ---------------- ENTERPRISE SSO CONFIG (FASE 3B) ----------------
+  if (resource === "sso" && seg[1] === "config" && seg.length === 2) {
+    const membership = [...store.memberships.values()].find(
+      (m) => m.org_id === orgId && m.user_id === session.userId,
+    );
+    const role = membership?.role ?? "VIEWER";
+    if (role !== "OWNER" && role !== "ADMIN") {
+      return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+    }
+    const org = store.organizations.get(orgId);
+    if (!org) return { status: 404, body: { detail: "Organization not found" } };
+
+    const defaultConfig: SSOConfig = store.ssoConfigs.get(orgId) ?? {
+      org_id: orgId,
+      org_slug: org.slug,
+      enabled: false,
+      protocol: "oidc",
+      provider_name: "",
+      issuer_url: "",
+      client_id: "",
+      has_client_secret: false,
+      secret_masked: "",
+      allowed_domains: [],
+      default_role: "MEMBER",
+      auto_provision: false,
+      callback_url: `http://localhost:8000/api/v1/sso/${org.slug}/callback`,
+      updated_at: null,
+    };
+
+    if (method === "GET") {
+      return { status: 200, body: defaultConfig };
+    }
+
+    if (method === "PUT") {
+      const enabled = Boolean(body.enabled);
+      const protocol = String(body.protocol ?? "oidc").trim().toLowerCase() as SSOProtocol;
+      if (protocol !== "oidc" && protocol !== "saml") {
+        return { status: 400, body: { detail: `Unsupported SSO protocol: ${protocol}` } };
+      }
+      const defaultRole = String(body.default_role ?? "MEMBER").trim().toUpperCase();
+      if (defaultRole !== "VIEWER" && defaultRole !== "MEMBER") {
+        return {
+          status: 400,
+          body: {
+            detail: "default_role must be VIEWER or MEMBER (ADMIN and OWNER are forbidden for SSO)",
+          },
+        };
+      }
+      const issuerUrl = String(body.issuer_url ?? "").trim();
+      if (issuerUrl) {
+        if (!issuerUrl.startsWith("https://")) {
+          return { status: 400, body: { detail: "issuer_url must use https://" } };
+        }
+        const host = issuerUrl.slice(8).split("/")[0]?.split(":")[0]?.toLowerCase() ?? "";
+        if (
+          !host ||
+          !host.includes(".") ||
+          host === "localhost" ||
+          host === "127.0.0.1" ||
+          host === "169.254.169.254" ||
+          host.startsWith("10.") ||
+          host.startsWith("192.168.")
+        ) {
+          return { status: 400, body: { detail: "issuer_url hostname is not permitted (SSRF protection)" } };
+        }
+      } else if (enabled) {
+        return { status: 400, body: { detail: "issuer_url is required when SSO is enabled" } };
+      }
+
+      const clientId = String(body.client_id ?? "").trim();
+      if (enabled && !clientId) {
+        return { status: 400, body: { detail: "client_id is required when SSO is enabled" } };
+      }
+
+      const rawSecret = typeof body.client_secret === "string" ? body.client_secret.trim() : "";
+      const clearSecret = Boolean(body.clear_client_secret);
+      const hasSecret = clearSecret ? false : rawSecret ? true : defaultConfig.has_client_secret;
+      const secretMasked = clearSecret
+        ? ""
+        : rawSecret
+          ? `••••${rawSecret.slice(-4)}`
+          : defaultConfig.secret_masked;
+
+      const domains = Array.isArray(body.allowed_domains)
+        ? body.allowed_domains
+            .map((d) => String(d).trim().toLowerCase().replace(/^@/, ""))
+            .filter(Boolean)
+        : [];
+
+      const updated: SSOConfig = {
+        ...defaultConfig,
+        enabled,
+        protocol,
+        provider_name: String(body.provider_name ?? "").trim(),
+        issuer_url: issuerUrl.replace(/\/+$/, ""),
+        client_id: clientId,
+        has_client_secret: hasSecret,
+        secret_masked: secretMasked,
+        allowed_domains: domains,
+        default_role: defaultRole as SSODefaultRole,
+        auto_provision: Boolean(body.auto_provision),
+        updated_at: nowIso(),
+      };
+      store.ssoConfigs.set(orgId, updated);
+      return { status: 200, body: updated };
+    }
   }
 
   return { status: 404, body: { detail: `Endpoint /api/v1/${seg.join("/")} no encontrado.` } };

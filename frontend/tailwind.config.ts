@@ -6,19 +6,28 @@ const config: Config = {
     extend: {
       colors: {
         surface: {
-          DEFAULT: "#09090b",
-          raised: "#111113",
-          overlay: "#18181b",
+          DEFAULT: "#050811",
+          raised: "#0B1120",
+          overlay: "#121C33",
         },
-        line: "#27272a",
+        line: "#1E2B45",
         accent: {
-          DEFAULT: "#2563eb",
-          hover: "#3b82f6",
-          soft: "#1e3a8a33",
+          DEFAULT: "#4F46E5",
+          hover: "#6366F1",
+          cyan: "#38BDF8",
+          soft: "rgba(99, 102, 241, 0.16)",
         },
       },
       fontFamily: {
+        display: [
+          "var(--font-display)",
+          "var(--font-sans)",
+          "system-ui",
+          "-apple-system",
+          "sans-serif",
+        ],
         sans: [
+          "var(--font-sans)",
           "system-ui",
           "-apple-system",
           "Segoe UI",
@@ -27,15 +36,23 @@ const config: Config = {
           "Arial",
           "sans-serif",
         ],
-        mono: ["ui-monospace", "SFMono-Regular", "Menlo", "Consolas", "monospace"],
+        mono: [
+          "var(--font-mono)",
+          "ui-monospace",
+          "SFMono-Regular",
+          "Menlo",
+          "Consolas",
+          "monospace",
+        ],
       },
       boxShadow: {
-        card: "0 1px 2px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(255 255 255 / 0.04)",
-        overlay: "0 16px 48px rgb(0 0 0 / 0.55)",
+        card: "0 1px 2px rgb(0 0 0 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.04)",
+        overlay: "0 20px 50px rgb(2 6 23 / 0.65), inset 0 1px 0 rgb(255 255 255 / 0.06)",
+        glow: "0 0 0 1px rgb(56 189 248 / 0.22), 0 10px 30px -12px rgb(79 70 229 / 0.45)",
       },
       animation: {
         "fade-in": "fade-in 0.18s ease-out",
-        "slide-up": "slide-up 0.22s ease-out",
+        "slide-up": "slide-up 0.24s ease-out",
       },
       keyframes: {
         "fade-in": {

@@ -139,6 +139,30 @@ OTEL_EXPORTER_OTLP_ENDPOINT=
 METRICS_ENABLED=true
 ```
 
+### Facturación Stripe y SSO/OIDC Enterprise (Fase 3B)
+
+La plataforma incorpora gestión de planes/suscripciones con **Stripe** (sincronizadas con las cuotas mensuales de cada organización) y autenticación corporativa **SSO / OIDC Enterprise** por tenant (tablas `billing_subscriptions` y `org_sso_configs` protegidas con PostgreSQL RLS):
+
+- **Planes y sincronización de cuotas (`PLAN_CATALOG`):** `free`, `pro` y `enterprise` actualizan `Organization.plan` y `Organization.settings["quotas"]` automáticamente al procesarse webhooks firmados de Stripe (`checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`), registrando `billing.subscription_updated` en `audit_logs`.
+- **Checkout, Customer Portal y Webhook firmado:** `POST /api/v1/billing/checkout` y `POST /api/v1/billing/portal` usan `httpx.AsyncClient` y devuelven `503 Service Unavailable` controlado si faltan credenciales de Stripe; `POST /api/v1/webhooks/stripe` verifica la firma HMAC-SHA256 `Stripe-Signature` con ventana anti-replay de 300s.
+- **SSO/OIDC Enterprise seguro:** `OrgSSOConfig` cifra `client_secret` en el Vault por organización (`AES-256-GCM`, devolviendo únicamente `secret_masked`), aplica validación anti-SSRF en `issuer_url` (solo `https://` y dominios públicos), limita `default_role` a `VIEWER` o `MEMBER` (nunca `ADMIN`/`OWNER`), valida `allowed_domains` y usa `state` JWT + `nonce` de un solo uso (`GETDEL` en Redis con fallback en memoria).
+- **Endpoints API v1:**
+  - `GET /api/v1/billing/summary`, `POST /api/v1/billing/checkout`, `POST /api/v1/billing/portal` (`require_admin`).
+  - `POST /api/v1/webhooks/stripe` (público firmado con `Stripe-Signature`).
+  - `GET /api/v1/sso/config`, `PUT /api/v1/sso/config` (`require_admin`, `AuditLog` `org.sso_updated`).
+  - `GET /api/v1/sso/{org_slug}/authorize` y `GET /api/v1/sso/{org_slug}/callback?response_mode=json|redirect` (públicos, `AuditLog` `auth.sso_login`).
+- **Frontend (`/settings/billing`, `/settings/sso` y `/login`):** comparativa de planes con cuotas efectivas, configuración de IdP corporativo con URL de callback copiable y acceso directo SSO por `org_slug` en la pantalla de login.
+
+Configuración en `.env`:
+```bash
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+STRIPE_PRICE_PRO=
+STRIPE_PRICE_ENTERPRISE=
+BILLING_PORTAL_RETURN_URL=http://localhost:3000/settings/billing
+SSO_STATE_TTL_SECONDS=600
+```
+
 ### Digest organizacional programado
 
 Un administrador habilita el digest enviando el objeto `digest` completo (el endpoint reemplaza su configuración anidada):

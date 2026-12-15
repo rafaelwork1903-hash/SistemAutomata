@@ -464,3 +464,94 @@ export interface ObservabilitySummary {
   http_metrics: HttpMetricsSummary;
   telemetry: TelemetryStatus;
 }
+
+export type BillingPlanId = "free" | "pro" | "enterprise";
+export type SubscriptionStatus = "active" | "trialing" | "past_due" | "canceled";
+
+export interface PlanCatalogItem {
+  id: BillingPlanId;
+  name: string;
+  tagline: string;
+  monthly_price_usd: number;
+  quotas: QuotaLimits;
+  features: string[];
+  is_current: boolean;
+  checkout_available: boolean;
+}
+
+export interface BillingSummary {
+  org_id: string;
+  plan: BillingPlanId;
+  status: SubscriptionStatus;
+  stripe_customer_id: string | null;
+  stripe_subscription_id: string | null;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+  stripe_configured: boolean;
+  portal_available: boolean;
+  configured_prices: Record<string, boolean>;
+  period: string;
+  quotas: QuotaLimits;
+  usage: QuotaUsage;
+  utilization: QuotaUtilization;
+  plans: PlanCatalogItem[];
+}
+
+export interface BillingCheckoutResponse {
+  checkout_url: string;
+  session_id: string;
+  plan: "pro" | "enterprise";
+}
+
+export interface BillingPortalResponse {
+  portal_url: string;
+}
+
+export const BILLING_STATUS_LABELS: Record<SubscriptionStatus, string> = {
+  active: "Activa",
+  trialing: "En prueba",
+  past_due: "Pago pendiente",
+  canceled: "Cancelada",
+};
+
+export type SSOProtocol = "oidc" | "saml";
+export type SSODefaultRole = "VIEWER" | "MEMBER";
+
+export interface SSOConfig {
+  org_id: string;
+  org_slug: string;
+  enabled: boolean;
+  protocol: SSOProtocol;
+  provider_name: string;
+  issuer_url: string;
+  client_id: string;
+  has_client_secret: boolean;
+  secret_masked: string;
+  allowed_domains: string[];
+  default_role: SSODefaultRole;
+  auto_provision: boolean;
+  callback_url: string;
+  updated_at: string | null;
+}
+
+export interface SSOConfigUpdatePayload {
+  enabled: boolean;
+  protocol: SSOProtocol;
+  provider_name: string;
+  issuer_url: string;
+  client_id: string;
+  client_secret?: string | null;
+  clear_client_secret?: boolean;
+  allowed_domains: string[];
+  default_role: SSODefaultRole;
+  auto_provision: boolean;
+}
+
+export interface SSOAuthorizeResult {
+  org_slug: string;
+  provider_name: string;
+  authorize_url: string;
+  state: string;
+  expires_in: number;
+}
+
