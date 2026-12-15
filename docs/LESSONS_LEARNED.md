@@ -14,7 +14,7 @@
 
 ---
 
-## INC-002 — Sombreado del builtin `list` en clases de servicio (`TypeError` al importar) (2026-12-03)
+## INC-002 —  Sombreado del builtin `list` en clases de servicio (`TypeError` al importar) (2026-12-03)
 
 - **Síntoma:** `pytest` falló en fase de colección con `TypeError: 'function' object is not subscriptable` en `TaskOrchestrator.agent_runs -> list[AgentRun]` porque la misma clase definía `async def list(...)` sin `from __future__ import annotations`.
 - **Causa raíz:** En Python 3.12 sin evaluación diferida de anotaciones, un método llamado `list` dentro del cuerpo de una clase sombrea el tipo builtin `list` para las anotaciones declaradas más abajo.
