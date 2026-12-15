@@ -139,3 +139,13 @@
   2. Al enviar `settings.digest` mediante API, incluir siempre el objeto anidado completo y documentar que el merge es superficial.
   3. En consultas sobre tablas RLS, añadir siempre `org_id` explícito además del contexto de sesión (se corrigió el filtro de `PushSubscription` para incluir `org_id`).
   4. Para métricas sin timestamp de transición, documentar y probar que `updated_at` es una aproximación; no presentarlas como eventos exactos.
+
+---
+
+## INC-012 — `WorkerSettings.timezone` en ARQ requiere `datetime.tzinfo` (`UTC`), no string `"UTC"` (2026-12-15)
+
+- **Síntoma:** En `backend/app/workers/arq_worker.py` (commit `4551bff`) se declaró `timezone = "UTC"` (cadena de texto) y el test unitario solo comprobaba `assert WorkerSettings.timezone == "UTC"`. Aunque `create_worker(WorkerSettings)` no falla en el constructor, al arrancar el scheduler cron (`Worker.run_cron`), ARQ ejecuta `datetime.now(tz=self.timezone)` y revienta con `TypeError: tzinfo argument must be None or of a tzinfo subclass, not type 'str'`.
+- **Causa raíz:** La firma de `arq.worker.Worker.__init__` espera `timezone: Optional[datetime.timezone] = None` (un objeto `tzinfo` como `datetime.UTC` o `ZoneInfo(...)`), no un `str`. El test solo inspeccionaba el atributo de clase sin ejercitar `create_worker(WorkerSettings)` ni `cron_job.calculate_next(datetime.now(tz=worker.timezone))`.
+- **Regla preventiva obligatoria:**
+  1. Configurar siempre `WorkerSettings.timezone = UTC` (objeto `datetime.timezone`, nunca string `"UTC"`).
+  2. Cuando se agreguen o modifiquen crons en `WorkerSettings`, instanciar `worker = create_worker(WorkerSettings)` en el test unitario y verificar que `datetime.now(tz=worker.timezone)` y `cron_job.calculate_next(now)` funcionan sin excepciones.

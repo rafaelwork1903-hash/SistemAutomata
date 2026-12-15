@@ -369,11 +369,21 @@ class TestDigestService:
 
 
 def test_worker_registers_dlq_and_digest_jobs() -> None:
+    from arq.worker import create_worker
+
     assert webhook_dlq_sweep in WorkerSettings.functions
     assert digest_sweep in WorkerSettings.functions
-    assert WorkerSettings.timezone == "UTC"
+    assert WorkerSettings.timezone is UTC
 
     cron_by_job = {job.coroutine: job for job in WorkerSettings.cron_jobs}
     assert cron_by_job[webhook_dlq_sweep].minute == set(range(0, 60, 5))
     assert cron_by_job[digest_sweep].minute == {0}
     assert all(job.run_at_startup is False for job in WorkerSettings.cron_jobs)
+
+    worker = create_worker(WorkerSettings)
+    now = datetime.now(tz=worker.timezone)
+    assert now.tzinfo is UTC
+    for cron_job in worker.cron_jobs:
+        cron_job.calculate_next(now)
+        assert cron_job.next_run is not None
+        assert cron_job.next_run.tzinfo is UTC

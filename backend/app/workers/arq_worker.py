@@ -223,7 +223,7 @@ class WorkerSettings:
         cron(digest_sweep, minute={0}, run_at_startup=False),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
-    timezone = "UTC"
+    timezone = UTC
     on_startup = startup
     on_shutdown = shutdown
     max_jobs = 10

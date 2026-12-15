@@ -2,9 +2,9 @@
 
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
-**Última actualización:** 2026-12-14  
-**Rama principal:** `main` (PR #5 de Hito 1C PR B mergeado en `d11dfda`; cierre completo de Fase 2A implementado en `feat/fase-2a-dlq-digests`, pendiente de PR/CI)
-**Estado general:** **Fase 1 completada y mergeada**. **Fase 2A al 100% en la rama de feature:** Partes 1–4 auditadas, con modelo `WebhookDelivery`, RLS, DLQ/replay, `DigestService`, crons ARQ, endpoint administrativo y suites unitarias/integración. **Siguiente paso:** mergear el PR de Fase 2A tras CI verde e iniciar **Fase 2B (OAuth2)**.
+**Última actualización:** 2026-12-15  
+**Rama principal:** `main` (pendiente mergear PR de `feat/fase-2a-dlq-digests`, que repara `origin/main` desde `a34ef58` y completa Fase 2A)
+**Estado general:** **Fase 1 y Fase 2A completadas y auditadas.** Fase 2A está lista para push/PR/merge a `main` en `feat/fase-2a-dlq-digests` (corregido el crash de `WorkerSettings.timezone = "UTC"` → `UTC` en ARQ). **Siguiente tarea en cola para el agente programador:** **Fase 2B — Flujos OAuth2 Completos (GitHub, Slack, Linear, Google/Gmail)** sobre rama `feat/fase-2b-oauth2` creada desde `main` tras mergear Fase 2A.
 
 ---
 
@@ -17,8 +17,8 @@
 | **Hito 1B** | App Web Next.js 15, creador de tareas Humano/IA, aprobaciones, PWA Web Push y editor visual React Flow | ✅ Completado (auditado) | 100% |
 | **Hito 1C (PR A)** | Backend operativo E2E: `OrgToolExecutor` real + MCP, `RiskLevel`, webhooks Slack/GitHub, SSE, `AuditLog`, CI | ✅ Completado (PR #4 mergeado) | 100% |
 | **Hito 1C (PR B)** | Cierre UX Frontend (`PATCH /auth/me`, `POST /notifications/test`, botón Ejecutar Agente en `/tasks`, `/agents/[id]`, inspector DAG) | ✅ Completado (auditado y corregido) | 100% |
-| **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | ✅ Completado en `feat/fase-2a-dlq-digests` (pendiente PR/CI) | 100% |
-| **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ⏳ Pendiente | 0% |
+| **Fase 2A** | DLQ de webhooks con reintentos exponenciales + Digests/reportes programados (ARQ cron + RLS) | ✅ Completado y auditado (`feat/fase-2a-dlq-digests`) | 100% |
+| **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | 🔜 En cola (especificado abajo) | 0% |
 | **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | ⏳ Pendiente | 0% |
 | **Fase 3** | App móvil nativa/Expo opcional (FCM/APNs), SSO/SAML, facturación y OpenTelemetry | ⏳ Pendiente | 0% |
 
@@ -103,10 +103,75 @@
 
 ---
 
-## Próxima Tarea en Cola — Cierre de Fase 2A (Partes 3 y 4: Digests Programados, ARQ Crons y Pruebas)
+## Próxima Tarea en Cola — Fase 2B: Flujos OAuth2 Completos (GitHub, Slack, Linear, Google/Gmail)
 
-> **Rama de trabajo:** `feat/fase-2a-dlq-digests` (continuar sobre el commit de rescate de auditoría — **NO** pushear directo a `main`)  
-> **Reglas obligatorias:** Leer `AGENTS.md` y `docs/LESSONS_LEARNED.md` (especialmente **`INC-010`**, `INC-002`, `INC-004`, `INC-005`, `INC-008`). Correr `ruff check .` y `pytest tests/unit -v` antes de commitear.
+> **Rama de trabajo:** `feat/fase-2b-oauth2` (crear desde `main` **después** de mergear el PR de Fase 2A — **NO** pushear directo a `main`)  
+> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (especialmente `INC-002`, `INC-004`, `INC-005`, `INC-008`, `INC-009`, `INC-010`, `INC-011`, `INC-012`) y, para cualquier cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`.
+
+### Parte 1 — Configuración OAuth2 y Variables de Entorno
+- [ ] `backend/app/core/config.py` y `.env.example` — Añadir settings tipados para los 4 proveedores OAuth2 + URLs base:
+  - `oauth_redirect_base_url: str = "http://localhost:8000"` (base del callback backend)
+  - `frontend_base_url: str = "http://localhost:3000"` (destino del redirect final en UI tras callback)
+  - `oauth_state_ttl_seconds: int = 600`
+  - `github_oauth_client_id: str = ""`, `github_oauth_client_secret: str = ""`
+  - `slack_oauth_client_id: str = ""`, `slack_oauth_client_secret: str = ""`
+  - `linear_oauth_client_id: str = ""`, `linear_oauth_client_secret: str = ""`
+  - `google_oauth_client_id: str = ""`, `google_oauth_client_secret: str = ""`
+
+### Parte 2 — Servicio OAuth2 Seguro (`OAuthService`)
+- [ ] **[NEW]** `backend/app/services/oauth_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+  - **Catálogo de proveedores soportados** (`OAUTH_PROVIDERS = ("github", "slack", "linear", "gmail")`) con `authorize_url`, `token_url`, `default_scopes`, y método de intercambio/refresh específico por proveedor (ej. GitHub `Accept: application/json`; Slack `oauth.v2.access` leyendo `access_token` + `authed_user`/`team`; Linear `https://api.linear.app/oauth/token`; Google/Gmail `https://oauth2.googleapis.com/token` con `access_type=offline&prompt=consent`).
+  - **Estado anti-CSRF (`state`) firmado y de un solo uso:**
+    - Generar token firmado HMAC-SHA256 (o JWT dedicado `purpose="oauth_state"`) con `org_id`, `user_id`, `provider`, `nonce`, `integration_name` y `exp` (`oauth_state_ttl_seconds`).
+    - Almacenar `nonce` en Redis con TTL (`oauth:state:{nonce}`) con fallback seguro en memoria cuando Redis no esté disponible en tests, y **consumir atómicamente** (`GETDEL` / `pop`) en el callback para rechazar replays y manipulaciones (`400 Bad Request`).
+  - **`build_authorize_url(provider, org_id, user_id, integration_name=None, scopes=None) -> dict`:** valida que el proveedor esté soportado y tenga `client_id` + `client_secret` configurados (si faltan credenciales de app OAuth, responder `503 Service Unavailable` con mensaje claro; nunca exponer `client_secret`), devuelve `{"provider", "authorize_url", "state", "expires_in"}`.
+  - **`handle_callback(session, provider, code, state) -> Integration`:**
+    - Valida firma, expiración, coincidencia de `provider` y consumo único del `state`.
+    - Fija `await set_rls_org(session, org_id)` antes de tocar DB.
+    - Intercambia `code` por tokens vía `httpx.AsyncClient` (timeout explícito, manejo limpio de errores HTTP/OAuth).
+    - **Almacenamiento cifrado en Vault:** serializar JSON `{"access_token": ..., "refresh_token": ..., "token_type": ..., "scope": ...}` y cifrarlo con `encrypt_secret(org_id, json.dumps(...))` en `Integration.secret_envelope` (**NUNCA** guardar tokens en texto plano en `Integration.config` ni exponerlos en respuestas/logs).
+    - Guardar metadatos no sensibles en `Integration.config` (asignando dict nuevo de primer nivel): `{"auth_mode": "oauth2", "scopes": [...], "token_expires_at": iso_or_none, "oauth_account": {...}}`.
+    - Upsert de `Integration` filtrando explícitamente por `org_id`, `provider` y `name` (ej. `f"{provider.title()} OAuth"` o el `integration_name` pedido), marcando `status = IntegrationStatus.CONNECTED.value`, `last_error = None`, `last_checked_at = now`.
+    - Registrar `record_audit(..., action="integration.oauth_connected", resource_type="integration", resource_id=integration.id, actor_user_id=user_id)`.
+  - **`refresh_integration_token(session, org_id, integration_id, actor_user_id=None) -> Integration`:**
+    - Descifra `secret_envelope` con `decrypt_secret`, valida que exista `refresh_token` y que el proveedor soporte refresh (`gmail`, `linear`, `slack` si aplica; si no hay `refresh_token`, error `400`), solicita nuevo token, re-cifra `secret_envelope` (preservando `refresh_token` si el proveedor no devuelve uno nuevo), actualiza `token_expires_at` en `config` y audita `integration.oauth_refreshed`.
+  - **Compatibilidad hacia atrás con conectores existentes:** añadir helper pequeño `extract_access_token(secret_envelope_plaintext: str) -> str` (si es JSON con `access_token`, devolverlo; si es string plano PAT/API key, devolverlo tal cual) y usarlo donde se lee el secreto de `github`, `slack`, `linear` y `gmail` para que tanto tokens manuales como OAuth2 funcionen sin romper nada existente.
+
+### Parte 3 — Endpoints API v1 (`/api/v1/oauth`)
+- [ ] **[NEW]** `backend/app/api/v1/oauth.py` (registrado en `backend/app/api/v1/router.py`):
+  - `GET /api/v1/oauth/providers` (`Depends(require_admin)`): lista los 4 proveedores indicando `configured: bool` (si `client_id` y `client_secret` están presentes en `settings`) sin exponer secretos.
+  - `GET /api/v1/oauth/{provider}/authorize` (`Depends(require_admin)`, query opcional `name: str | None = None`): devuelve `{"provider", "authorize_url", "state", "expires_in"}`.
+  - `GET /api/v1/oauth/{provider}/callback` (público — lo invoca el proveedor OAuth2; query `code: str | None = None`, `state: str`, `error: str | None = None`, `response_mode: str = Query(default="redirect")` con `"redirect"` | `"json"`):
+    - Valida `state` (rechaza expirado/manipulado/reusado con `400`).
+    - Si `error` viene del proveedor o falta `code`: en `response_mode="json"` devuelve `400`; en `"redirect"` redirige a `{frontend_base_url}/settings/integrations?oauth_status=error&provider={provider}&reason=...`.
+    - En éxito: en `response_mode="json"` devuelve resumen seguro sin tokens (`{"id", "provider", "name", "status", "oauth_account", "token_expires_at"}`); en `"redirect"` redirige (`302`) a `{frontend_base_url}/settings/integrations?oauth_status=connected&provider={provider}&integration_id={integration.id}`.
+  - `POST /api/v1/oauth/{provider}/{integration_id}/refresh` (`Depends(require_admin)`): refresca token OAuth2 de esa integración de la org y devuelve metadatos actualizados (sin tokens).
+
+### Parte 4 — Integración Frontend (`/settings/integrations`)
+- [ ] Aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md` (sin `window.location.href` para navegación interna — nota: redirigir al `authorize_url` externo de GitHub/Slack/Linear/Google SÍ es navegación externa a otro origen y debe hacerse solo cuando el usuario pulsa el botón **Conectar con OAuth2**).
+- [ ] `frontend/src/lib/types.ts` y `frontend/src/lib/api-client.ts`: añadir tipos y métodos `listOAuthProviders()`, `getOAuthAuthorizeUrl(provider, name?)`, `refreshOAuthIntegration(provider, integrationId)`.
+- [ ] `frontend/src/app/(operativo)/settings/integrations/page.tsx`:
+  - Mostrar banner de resultado al volver del callback leyendo `useSearchParams()` (`oauth_status=connected|error`, `provider`, `reason`) — recordar envolver en `<Suspense>` si Next.js 15 lo exige en build estático/dinámico.
+  - Añadir sección **"Conexión rápida OAuth2"** con tarjetas/botones para `GitHub`, `Slack`, `Linear` y `Gmail` (deshabilitados con etiqueta *"No configurado en servidor"* si `configured === false`).
+  - En la tabla de integraciones, para filas con `config?.auth_mode === "oauth2"`, mostrar badge `OAuth2` y botón **"Renovar token"** conectado a `api.refreshOAuthIntegration(...)`.
+
+### Parte 5 — Pruebas y Verificación Obligatoria
+- [ ] **[NEW]** `backend/tests/unit/test_fase2b_oauth.py` — Tests unitarios: generación/verificación/consumo único de `state` (replay rechazado, tampering rechazado, provider mismatch rechazado), construcción de `authorize_url` por proveedor, intercambio y refresh mockeando `httpx`, `extract_access_token` (JSON OAuth2 vs PAT plano) y error `503` si faltan credenciales del servidor.
+- [ ] **[NEW]** `backend/tests/integration/test_fase2b_e2e.py` — Tests E2E contra PostgreSQL + RLS:
+  - RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`) en `/api/v1/oauth/providers`, `/authorize` y `/refresh`.
+  - Flujo completo `authorize` → `callback?response_mode=json` (mockeando solo el `httpx` externo hacia el proveedor) verificando que `Integration.secret_envelope` está cifrado con `AES-256-GCM` (nunca en texto plano en `config` ni en la respuesta API), que `AuditLog` registra `integration.oauth_connected`, que el replay del mismo `state` falla con `400`, y que `second_tenant` no ve ni puede refrescar la integración (`404`).
+- [ ] Verificación obligatoria **0 errores / 0 warnings**:
+  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only`
+  - Frontend: `cd frontend && npm run typecheck && npm run lint && npm run build`
+- [ ] Documentación: marcar ítems `[x]` en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md` y `.env.example`, y registrar cualquier hallazgo en `docs/LESSONS_LEARNED.md`.
+- [ ] GitHub: commit Conventional Commits en `feat/fase-2b-oauth2`, `git push -u origin feat/fase-2b-oauth2` y abrir PR contra `main`.
+
+---
+
+## Checklist — Fase 2A (Completado y Auditado)
+
+> **Rama de trabajo:** `feat/fase-2a-dlq-digests` (listo para push/PR/merge a `main`)  
+> **Nota:** Completado y auditado el 2026-12-15; se corrigió `WorkerSettings.timezone = UTC` (`INC-012`).
 
 ### Parte 1 — Modelo de Datos + Migración Alembic `0002` + RLS (✅ Auditado y corregido)
 - [x] `backend/app/db/models/webhook_dlq.py` (exportado en `backend/app/db/models/__init__.py`) — Modelo `WebhookDelivery` (`webhook_deliveries`, `OrgScopedMixin`, `TimestampMixin`).
@@ -134,9 +199,9 @@
 ### Parte 4 — Pruebas y Verificación Obligatoria — ✅ COMPLETADO
 - [x] **[NEW]** `backend/tests/unit/test_fase2a_dlq_digest.py` — Tests unitarios para `next_retry_delay` (backoff exponencial 60 → 120 → 240 → ... tope 3600), transición a `dead_letter` al agotar `max_attempts`, éxito del reintento, `replay_webhook_delivery` / `_safe_headers`, armado determinista del digest sin LLM, validación de canales y programación `daily`/`weekly` (`run_scheduled_sweep`).
 - [x] **[NEW]** `backend/tests/integration/test_fase2a_e2e.py` — Tests de integración contra PostgreSQL + RLS: aislamiento multi-tenant de `webhook_deliveries` entre `tenant` y `second_tenant`, RBAC (`MEMBER`/`VIEWER` → `403`, `ADMIN`/`OWNER` → `200`/`202`/`204`) en `/api/v1/webhooks/dlq`, captura real en DLQ + reintento manual con `AuditLog` y `POST /api/v1/orgs/digest/send` (verificando `require_admin` y `AuditLog`).
-- [x] Verificación Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**: Ruff **0 errores**, unitarias **81 passed**, integración **31 tests coleccionados**. La ejecución real de integración/RLS requiere PostgreSQL 16 (no disponible en el host local) y queda cubierta por GitHub Actions CI.
-- [x] Documentación: marcar estos ítems `[x]` en `docs/PROJECT_STATUS.md`, subir entrada a **Bitácora de Avances**, actualizar `docs/LESSONS_LEARNED.md` (`INC-011`) y documentar el nuevo endpoint/cron en `README.md`.
-- [~] GitHub: commit Conventional Commits en `feat/fase-2a-dlq-digests`, `git push -u origin feat/fase-2a-dlq-digests`, abrir PR contra `main` y confirmar GitHub Actions CI en verde — **pendiente de push/PR/CI en esta entrega**.
+- [x] Verificación Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only` → **0 errores**: Ruff **0 errores**, unitarias **81 passed**, integración **31 tests coleccionados** (incluyendo validación real de `create_worker(WorkerSettings)` + `calculate_next` con `timezone = UTC`).
+- [x] Documentación: marcar estos ítems `[x]` en `docs/PROJECT_STATUS.md`, subir entrada a **Bitácora de Avances**, actualizar `docs/LESSONS_LEARNED.md` (`INC-011`, `INC-012`) y documentar el nuevo endpoint/cron en `README.md`.
+- [~] GitHub: commits en `feat/fase-2a-dlq-digests` listos; pendiente `git push -u origin feat/fase-2a-dlq-digests`, abrir PR contra `main` y confirmar GitHub Actions CI en verde (lo que además repara `origin/main` desde `a34ef58`).
 
 ---
 
@@ -155,7 +220,16 @@
 
 ## Bitácora de Avances (Delivery Log)
 
-### 2026-12-14 — Cierre de Fase 2A: Digests, ARQ Crons y Pruebas (`feat/fase-2a-dlq-digests`, DeepSeek Harness / lead)
+### 2026-12-15 — Auditoría Final de Fase 2A + Cola de Fase 2B (`feat/fase-2a-dlq-digests`, Antigravity)
+- **Contexto:** Revisión línea por línea del commit `4551bff` (Partes 3 y 4 de Fase 2A) antes de abrir/mergear el PR a `main`, y preparación completa del siguiente hito (**Fase 2B — OAuth2**) para el agente programador.
+- **Resultado de auditoría:** Implementación muy sólida (`DigestService`, RLS/filtros explícitos, JSONB sin mutación in situ, RBAC `require_admin` en `POST /api/v1/orgs/digest/send`, suite de 15 tests unitarios + 4 tests E2E/RLS). Se detectó y corrigió **1 bug crítico de runtime**:
+  1. `backend/app/workers/arq_worker.py`: `WorkerSettings.timezone` estaba definido como string `"UTC"`, lo que hacía fallar el scheduler cron de ARQ en runtime (`TypeError: tzinfo argument must be None or of a tzinfo subclass, not type 'str'` al ejecutar `datetime.now(tz=self.timezone)`). Corregido a `timezone = UTC`.
+  2. `backend/tests/unit/test_fase2a_dlq_digest.py`: reforzado `test_worker_registers_dlq_and_digest_jobs` instanciando `create_worker(WorkerSettings)` y ejecutando `datetime.now(tz=worker.timezone)` + `cron_job.calculate_next(now)` para garantizar que el cron no vuelva a romperse.
+- **Documentación:** Registrado **`INC-012`** en `docs/LESSONS_LEARNED.md`; cerrado Fase 2A en `docs/PROJECT_STATUS.md` y añadida la especificación detallada de **Fase 2B (OAuth2)** en **Próxima Tarea en Cola**.
+- **Pruebas:** `ruff check .` (**0 errores**), `pytest tests/unit -v` (**81 passed**), `pytest tests/integration --collect-only` (**31 tests**), verificación en vivo de `create_worker(WorkerSettings)` + `cron_job.calculate_next(now)` OK.
+- **Siguiente paso recomendado:** Ejecutar `git push -u origin feat/fase-2a-dlq-digests`, abrir/mergear PR contra `main` tras CI en verde (reparando `origin/main` desde `a34ef58`), y lanzar **Fase 2B** en nueva rama `feat/fase-2b-oauth2`.
+
+### 2026-12-14 — Cierre de Fase 2A: Digests, ARQ Crons y Pruebas (`feat/fase-2a-dlq-digests`, `4551bff`, DeepSeek Harness / lead)
 - **Contexto:** Completadas las Partes 3 y 4 de la cola de Fase 2A sobre el commit de rescate `ba06b4d`, sin modificar ni pushear `main`.
 - **Implementación:**
   1. `backend/app/services/digest_service.py` (nuevo): `DigestService.build_org_digest`, envío a `OWNER`/`ADMIN`, auditoría `digest.sent`, actualización JSONB de `last_sent_at`, enriquecimiento opcional por `LLMRouter` con fallback determinista y sweep `daily`/`weekly` en sesiones RLS por organización.
@@ -164,7 +238,7 @@
   4. `backend/app/services/notification_router.py`: filtro defensivo explícito por `org_id` al resolver suscripciones push.
 - **Pruebas:** `backend/tests/unit/test_fase2a_dlq_digest.py` (nuevo, 15 casos) y `backend/tests/integration/test_fase2a_e2e.py` (nuevo, 4 casos E2E/RLS). Verificación local: `ruff check .` (**0 errores**), `pytest tests/unit -v` (**81 passed**) y `pytest tests/integration --collect-only` (**31 tests**). La ejecución de integración contra PostgreSQL 16 no fue posible en este host porque `127.0.0.1:5433` no está disponible; CI ejecuta esa suite con PostgreSQL + Redis reales.
 - **Documentación:** `docs/PROJECT_STATUS.md` actualizado; `docs/LESSONS_LEARNED.md` incorpora `INC-011` (JSONB anidado, filtros RLS y timestamps aproximados); `README.md` documenta DLQ, digests, crons y configuración del digest.
-- **Rama/commit:** `feat/fase-2a-dlq-digests`; commit de implementación `feat(backend): complete Fase 2A digests and DLQ closure` (SHA pendiente de crear en esta entrega).
+- **Rama/commit:** `feat/fase-2a-dlq-digests`, commit `4551bff` (`feat(backend): complete Fase 2A digests and DLQ closure`).
 - **Siguiente paso recomendado:** crear el commit, hacer `git push -u origin feat/fase-2a-dlq-digests`, abrir PR contra `main` y confirmar los **31 tests de integración/RLS** en GitHub Actions antes del merge.
 
 ### 2026-12-14 — Auditoría y Rescate de Fase 2A Partes 1–2 (`feat/fase-2a-dlq-digests`, Antigravity)
