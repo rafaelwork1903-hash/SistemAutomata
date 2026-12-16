@@ -10,16 +10,19 @@ import {
   type AuditLogEntry,
   type AuditLogPage,
   type AuditLogQueryParams,
+  type AuditRetentionPolicy,
   type AuditSummary,
 } from "@/lib/types";
 import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Database,
   Download,
   Filter,
   RefreshCw,
   RotateCcw,
+  Save,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -117,6 +120,12 @@ export default function SettingsAuditPage() {
   const [forbidden, setForbidden] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [notice, setNotice] = useState<string>("");
+  const [retentionPolicy, setRetentionPolicy] = useState<AuditRetentionPolicy | null>(null);
+  const [retentionInput, setRetentionInput] = useState<string>("0");
+  const [isCustomRetention, setIsCustomRetention] = useState<boolean>(false);
+  const [retentionSaving, setRetentionSaving] = useState<boolean>(false);
+  const [retentionError, setRetentionError] = useState<string>("");
+  const [retentionNotice, setRetentionNotice] = useState<string>("");
 
   const loadLogsOnly = useCallback(
     async (
@@ -182,17 +191,22 @@ export default function SettingsAuditPage() {
       }
       setForbidden(false);
       try {
-        const [logsResp, summaryResp] = await Promise.all([
+        const [logsResp, summaryResp, retentionResp] = await Promise.all([
           api.listAuditLogs(buildQueryParams(filters, currentLimit, currentOffset)),
           api.getAuditSummary(hours),
+          api.getAuditRetention(),
         ]);
         setPageData(logsResp);
         setSummary(summaryResp);
+        setRetentionPolicy(retentionResp);
+        setRetentionInput(String(retentionResp.retention_days));
+        setIsCustomRetention(![0, 90, 180, 365].includes(retentionResp.retention_days));
       } catch (e: unknown) {
         if (e instanceof ApiError && e.status === 403) {
           setForbidden(true);
           setPageData(null);
           setSummary(null);
+          setRetentionPolicy(null);
         } else {
           setError(e instanceof Error ? e.message : "Error cargando el registro de auditoría");
         }
@@ -210,10 +224,15 @@ export default function SettingsAuditPage() {
     setExpandedId(null);
     setSummary(null);
     setPageData(null);
+    setRetentionPolicy(null);
+    setRetentionInput("0");
+    setIsCustomRetention(false);
+    setRetentionError("");
+    setRetentionNotice("");
     setNotice("");
     setError("");
     void loadAuditData(EMPTY_FILTERS, limit, 0, summaryHours, false);
-    // Reset filters only when the active organization changes; limit and summaryHours have dedicated handlers.
+    // Reset filters and retention state only when the active organization changes; limit and summaryHours have dedicated handlers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentOrganization?.id, loadAuditData]);
 
@@ -281,6 +300,45 @@ export default function SettingsAuditPage() {
       }
     } finally {
       setExportingFmt(null);
+    }
+  };
+
+  const handleSaveRetention = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRetentionError("");
+    setRetentionNotice("");
+    const trimmed = retentionInput.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      setRetentionError("Ingresa un número entero válido (0 o entre 30 y 3650 días).");
+      return;
+    }
+    const parsedDays = Number(trimmed);
+    if (parsedDays !== 0 && (parsedDays < 30 || parsedDays > 3650)) {
+      setRetentionError("La retención debe ser 0 (sin purga) o entre 30 y 3650 días.");
+      return;
+    }
+    setRetentionSaving(true);
+    try {
+      const updated = await api.updateAuditRetention(parsedDays);
+      setRetentionPolicy(updated);
+      setRetentionInput(String(updated.retention_days));
+      setIsCustomRetention(![0, 90, 180, 365].includes(updated.retention_days));
+      setRetentionNotice(
+        updated.auto_purge_enabled
+          ? `Política guardada: purga automática tras ${updated.retention_days} días (evento audit.retention_updated registrado).`
+          : "Política guardada: sin purga automática (retención ilimitada).",
+      );
+      await loadAuditData(appliedFilters, limit, offset, summaryHours, true);
+    } catch (e: unknown) {
+      if (e instanceof ApiError && e.status === 403) {
+        setForbidden(true);
+      } else {
+        setRetentionError(
+          e instanceof Error ? e.message : "No se pudo guardar la política de retención",
+        );
+      }
+    } finally {
+      setRetentionSaving(false);
     }
   };
 
@@ -453,6 +511,119 @@ export default function SettingsAuditPage() {
           </Card>
         </div>
       </div>
+
+      {/* Política de retención automática (Fase 3E) */}
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wider text-zinc-400">
+            <Database className="h-3.5 w-3.5 text-accent-cyan" />
+            Política de retención
+          </div>
+          <span className="text-xs text-zinc-400 tabular-nums">
+            Estado actual:{" "}
+            <strong className="text-zinc-200 font-medium">
+              {retentionPolicy
+                ? retentionPolicy.auto_purge_enabled
+                  ? `${retentionPolicy.retention_days} días (purga diaria UTC)`
+                  : "0 — Sin purga automática"
+                : "Cargando…"}
+            </strong>
+          </span>
+        </div>
+
+        <form onSubmit={handleSaveRetention} className="flex flex-wrap items-end justify-between gap-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label htmlFor="audit-retention-preset" className="label">
+                Preajuste
+              </label>
+              <select
+                id="audit-retention-preset"
+                value={
+                  !isCustomRetention && ["0", "90", "180", "365"].includes(retentionInput.trim())
+                    ? retentionInput.trim()
+                    : "custom"
+                }
+                disabled={retentionSaving}
+                onChange={(e) => {
+                  setRetentionError("");
+                  setRetentionNotice("");
+                  if (e.target.value === "custom") {
+                    setIsCustomRetention(true);
+                    if (["0", "90", "180", "365"].includes(retentionInput.trim())) {
+                      setRetentionInput("60");
+                    }
+                  } else {
+                    setIsCustomRetention(false);
+                    setRetentionInput(e.target.value);
+                  }
+                }}
+                className="input text-xs min-w-[190px]"
+              >
+                <option value="0">0 = Sin purga automática</option>
+                <option value="90">90 días</option>
+                <option value="180">180 días</option>
+                <option value="365">365 días</option>
+                <option value="custom">Personalizado (30–3650)</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="audit-retention-days" className="label">
+                Días de retención
+              </label>
+              <input
+                id="audit-retention-days"
+                type="number"
+                min={0}
+                max={3650}
+                step={1}
+                value={retentionInput}
+                disabled={retentionSaving}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setRetentionError("");
+                  setRetentionNotice("");
+                  setRetentionInput(val);
+                  setIsCustomRetention(!["0", "90", "180", "365"].includes(val.trim()));
+                }}
+                className="input font-mono text-xs w-32 tabular-nums"
+              />
+            </div>
+
+            <p className="text-[11px] text-zinc-400 pb-2">
+              Usa <code className="font-mono">0</code> para conservar indefinidamente o entre{" "}
+              <code className="font-mono">30</code> y <code className="font-mono">3650</code> días.
+            </p>
+          </div>
+
+          <button
+            type="submit"
+            disabled={retentionSaving || loading}
+            className="flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50 whitespace-nowrap"
+          >
+            <Save className="h-3.5 w-3.5" />
+            {retentionSaving ? "Guardando…" : "Guardar retención"}
+          </button>
+        </form>
+
+        {retentionError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-200"
+          >
+            {retentionError}
+          </div>
+        )}
+        {retentionNotice && (
+          <div
+            role="status"
+            className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-200"
+          >
+            {retentionNotice}
+          </div>
+        )}
+      </Card>
 
       <Card className="p-4">
         <form onSubmit={handleApplyFilters} className="space-y-3">

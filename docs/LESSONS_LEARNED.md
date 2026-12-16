@@ -272,4 +272,17 @@
   3. **Sanitización CSV completa:** incluir `"\n"` en `CSV_FORMULA_PREFIXES` y usar `lstrip()` / `/^\s+/` para neutralizar cualquier prefijo peligroso precedido por espacios, tabulaciones o saltos de línea.
   4. **Validación estricta de enteros en query (`||` prohibido con `0`):** usar `raw === null ? defaultVal : Number(raw)` + `Number.isInteger(...)` y rangos explícitos, y comparar timestamps parseando con `Date.parse(...)`.
 
+---
 
+## INC-021 — Select "Personalizado" atrapado en `/settings/audit`, pérdida de categoría `approval` al reanudar HITL en `approvals.py`, espaciado Ruff `E305` y mock `/notifications/test` sin horarios silenciosos en Fase 3E (2026-12-16)
+
+- **Síntoma:** Durante la auditoría línea por línea de Fase 3E se detectaron 5 fallos reales en backend, frontend y mock-backend:
+  1. **`<select>` controlado atrapado en `/settings/audit`:** `#audit-retention-preset` derivaba su `value` únicamente de `["0", "90", "180", "365"].includes(retentionInput.trim()) ? retentionInput.trim() : "custom"` e ignoraba `onChange` cuando `e.target.value === "custom"`. Al seleccionar `"Personalizado (30–3650)"` desde cualquier preajuste fijo (`0`, `90`, `180`, `365`), el estado no cambiaba y el selector rebotaba inmediatamente al valor anterior.
+  2. **Pérdida de categoría `approval` y fan-out multicanal al reanudar HITL en `backend/app/api/v1/approvals.py`:** `_notifier` enviaba siempre `category="agent"` y `channels=["in_app"]` incluso cuando `event == "approval_requested"`. Si un agente reanudado tras una primera aprobación encontraba una segunda herramienta `WRITE_CRITICAL` en el mismo plan, el `NotificationRouter` no aplicaba `bypass_critical_hitl` en horario silencioso ni notificaba por `push`/`slack`/`email`.
+  3. **Espaciado PEP8 / Ruff (`E305`) en `backend/app/services/audit_query_service.py`:** `CSV_COLUMNS` aparecía en la línea inmediatamente siguiente al `return fallback` de `resolve_org_retention_days` con `0` líneas en blanco en lugar de `2`.
+  4. **Limpieza incompleta al cambiar de tenant y validación `HH:MM` en `/settings/profile`:** cambiar `currentOrganization?.id` no limpiaba `testResult`, `testError`, `savedMessage`, `editing` ni `deviceForm`; además enviar `quiet_start`/`quiet_end` vacíos devolvía error 422 en inglés en vez de validación clara en español.
+  5. **`POST /api/v1/notifications/test` en `mock-backend.ts` ignoraba preferencias:** siempre respondía `ok: true` sin evaluar `channels_enabled` ni `quiet_hours_enabled` guardados en `store.notificationPreferences`.
+- **Regla preventiva obligatoria:**
+  1. **Selectores con modo `"custom"` explícito:** cuando un `<select>` controlado ofrece un modo `"Personalizado"` junto a preajustes fijos, mantener un estado booleano dedicado (`isCustom...`) o actualizar el input ligado en el `onChange` de `"custom"` para evitar que el componente controlado rebote al preajuste previo.
+  2. **Paridad de adaptadores `_notifier` de `AgentRuntime`:** cualquier punto que instancie `AgentRuntime` (`agents.py`, `approvals.py`, `arq_worker.py`) debe mapear `event == "approval_requested"` a `category="approval"` y canales `["in_app", "push", "slack", "email"]`.
+  3. **Paridad de simulación en `mock-backend.ts`:** todo endpoint de prueba o despacho (`/notifications/test`) debe reflejar las mismas reglas de supresión (`channel_disabled`, `quiet_hours_active`) que el router real del backend.

@@ -609,4 +609,179 @@ test("digest config validates channels on enable, preserves last_sent_at, and DL
   assert.ok(String(nlCsv.rawBody ?? nlCsv.body).includes("'\n=CMD"));
 });
 
+test("notification preferences validate timezone/HH:MM/bools, mobile push masks tokens, and audit retention enforces 422/403", () => {
+  const store = createMockBackendStore();
+  const loginRes = call(store, "POST", "auth/login", {
+    body: { email: "admin@sistemautomata.com", password: "password123" },
+  });
+  const token = (loginRes.body as TokenPair).access_token;
 
+  // Default preferences
+  const defaultPrefRes = call(store, "GET", "notifications/preferences", { token });
+  assert.equal(defaultPrefRes.status, 200);
+  assert.equal((defaultPrefRes.body as { quiet_hours_enabled: boolean }).quiet_hours_enabled, false);
+
+  // Reject invalid quiet hours & timezone & non-boolean toggles
+  assert.equal(
+    call(store, "PUT", "notifications/preferences", {
+      token,
+      body: {
+        channels_enabled: { in_app: true, email: true, slack: true, push: true },
+        quiet_hours_enabled: true,
+        quiet_start: "25:00",
+        quiet_end: "08:00",
+        timezone: "UTC",
+        bypass_critical_hitl: true,
+      },
+    }).status,
+    422,
+  );
+  assert.equal(
+    call(store, "PUT", "notifications/preferences", {
+      token,
+      body: {
+        channels_enabled: { in_app: true, email: true, slack: true, push: true },
+        quiet_hours_enabled: true,
+        quiet_start: "22:00",
+        quiet_end: "08:00",
+        timezone: "Mars/Olympus",
+        bypass_critical_hitl: true,
+      },
+    }).status,
+    422,
+  );
+  assert.equal(
+    call(store, "PUT", "notifications/preferences", {
+      token,
+      body: {
+        channels_enabled: { in_app: true, email: "yes", slack: true, push: true },
+        quiet_hours_enabled: true,
+        quiet_start: "22:00",
+        quiet_end: "08:00",
+        timezone: "America/Mexico_City",
+        bypass_critical_hitl: true,
+      },
+    }).status,
+    422,
+  );
+
+  // Valid preferences save and persist
+  const savedPrefRes = call(store, "PUT", "notifications/preferences", {
+    token,
+    body: {
+      channels_enabled: { in_app: true, email: false, slack: true, push: true },
+      quiet_hours_enabled: true,
+      quiet_start: "22:00",
+      quiet_end: "08:00",
+      timezone: "America/Mexico_City",
+      bypass_critical_hitl: true,
+    },
+  });
+  assert.equal(savedPrefRes.status, 200);
+  const savedPref = savedPrefRes.body as {
+    channels_enabled: Record<string, boolean>;
+    timezone: string;
+    quiet_hours_enabled: boolean;
+  };
+  assert.equal(savedPref.channels_enabled.email, false);
+  assert.equal(savedPref.timezone, "America/Mexico_City");
+  assert.equal(savedPref.quiet_hours_enabled, true);
+
+  // Register mobile device -> token masked; revoke -> deleted
+  const rawToken = "ExponentPushToken[mobile-unit-secret-8899]";
+  const regDevRes = call(store, "POST", "notifications/devices", {
+    token,
+    body: { platform: "expo", token: rawToken, device_name: "Pixel Guardia", app_version: "1.5.0" },
+  });
+  assert.equal(regDevRes.status, 201);
+  const createdDev = regDevRes.body as { id: string; token_masked: string; token?: string };
+  assert.equal(createdDev.token, undefined);
+  assert.ok(!createdDev.token_masked.includes("mobile-unit-secret"));
+
+  const listDevRes = call(store, "GET", "notifications/devices", { token });
+  assert.equal(listDevRes.status, 200);
+  assert.ok((listDevRes.body as { id: string }[]).some((d) => d.id === createdDev.id));
+
+  assert.equal(call(store, "DELETE", `notifications/devices/${createdDev.id}`, { token }).status, 204);
+
+  // Audit retention policy: defaults, strict validation (1..29 & bools rejected), RBAC 403, audit log
+  const getRetRes = call(store, "GET", "audit/retention", { token });
+  assert.equal(getRetRes.status, 200);
+  assert.equal((getRetRes.body as { retention_days: number }).retention_days, 0);
+
+  assert.equal(call(store, "PATCH", "audit/retention", { token, body: { retention_days: 15 } }).status, 422);
+  assert.equal(call(store, "PATCH", "audit/retention", { token, body: { retention_days: true } }).status, 422);
+  assert.equal(call(store, "PATCH", "audit/retention", { token, body: { retention_days: 3651 } }).status, 422);
+
+  const patchRetRes = call(store, "PATCH", "audit/retention", {
+    token,
+    body: { retention_days: 90 },
+  });
+  assert.equal(patchRetRes.status, 200);
+  assert.equal((patchRetRes.body as { auto_purge_enabled: boolean }).auto_purge_enabled, true);
+
+  const retAuditRes = call(store, "GET", "audit/logs", {
+    token,
+    query: "action=audit.retention_updated",
+  });
+  assert.equal(retAuditRes.status, 200);
+  assert.equal((retAuditRes.body as { total: number }).total, 1);
+
+  // Non-admin (MEMBER) receives 403 on audit retention
+  call(store, "POST", "orgs/members", {
+    token,
+    body: { email: "member3e@sistemautomata.com", role: "MEMBER" },
+  });
+  const memberLogin = call(store, "POST", "auth/login", {
+    body: { email: "member3e@sistemautomata.com", password: "password123" },
+  });
+  const memberToken = (memberLogin.body as TokenPair).access_token;
+  assert.equal(call(store, "GET", "audit/retention", { token: memberToken }).status, 403);
+  assert.equal(
+    call(store, "PATCH", "audit/retention", { token: memberToken, body: { retention_days: 90 } }).status,
+    403,
+  );
+});
+
+test("mock notifications/test enforces disabled channels and active quiet hours", () => {
+  const store = createMockBackendStore();
+  const loginRes = call(store, "POST", "auth/login", {
+    body: { email: "admin@sistemautomata.com", password: "password123" },
+  });
+  const token = (loginRes.body as TokenPair).access_token;
+
+  const now = new Date();
+  const startDt = new Date(now.getTime() - 3600_000);
+  const endDt = new Date(now.getTime() + 3600_000);
+  const fmt = (d: Date) =>
+    `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+
+  const putRes = call(store, "PUT", "notifications/preferences", {
+    token,
+    body: {
+      channels_enabled: { in_app: true, email: false, slack: true, push: true },
+      quiet_hours_enabled: true,
+      quiet_start: fmt(startDt),
+      quiet_end: fmt(endDt),
+      timezone: "UTC",
+      bypass_critical_hitl: true,
+    },
+  });
+  assert.equal(putRes.status, 200);
+
+  const testRes = call(store, "POST", "notifications/test", {
+    token,
+    query: "channels=in_app&channels=email&channels=push",
+  });
+  assert.equal(testRes.status, 200);
+  const dispatched = (
+    testRes.body as { dispatched: { channel: string; ok: boolean; detail: string | null }[] }
+  ).dispatched;
+  const byChannel = Object.fromEntries(dispatched.map((d) => [d.channel, d]));
+  assert.equal(byChannel.in_app.ok, true);
+  assert.equal(byChannel.in_app.detail, "quiet_hours_active");
+  assert.equal(byChannel.email.ok, false);
+  assert.equal(byChannel.email.detail, "channel_disabled");
+  assert.equal(byChannel.push.ok, false);
+  assert.equal(byChannel.push.detail, "quiet_hours_active");
+});

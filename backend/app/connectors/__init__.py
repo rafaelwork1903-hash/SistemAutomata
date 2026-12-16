@@ -23,6 +23,7 @@ from app.connectors.github import GitHubConnector
 from app.connectors.gmail import GmailConnector
 from app.connectors.http import GenericHTTPConnector
 from app.connectors.linear import LinearConnector
+from app.connectors.mobile_push import MobilePushConnector, mask_push_token
 from app.connectors.odoo import OdooConnector
 from app.connectors.slack import SlackConnector
 from app.connectors.webpush import WebPushConnector
@@ -59,8 +60,10 @@ __all__ = [
     "GitHubConnector",
     "GmailConnector",
     "LinearConnector",
+    "MobilePushConnector",
     "OdooConnector",
     "SlackConnector",
     "WebPushConnector",
     "get_connector",
+    "mask_push_token",
 ]

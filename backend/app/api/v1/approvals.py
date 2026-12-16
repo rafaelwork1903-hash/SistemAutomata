@@ -65,14 +65,23 @@ def _resumer(context: TenantContext):
 
 def _notifier(context: TenantContext):
     async def notify(event: str, payload: dict) -> None:
-        service = NotificationRouter(context.session, context.org_id)
+        service = NotificationRouter(context.session, payload.get("org_id") or context.org_id)
+        title = {
+            "approval_requested": "🛑 Un agente solicita tu aprobación",
+            "run_finished": "🤖 Un agente finalizó su tarea",
+        }.get(event, f"Evento de agente: {event}")
+        channels = (
+            ["in_app", "push", "slack", "email"]
+            if event == "approval_requested"
+            else ["in_app"]
+        )
         await service.dispatch(
             user_id=payload.get("user_id") or context.user_id,
-            title=f"Evento de agente: {event}",
+            title=title,
             body=str(payload.get("summary") or payload.get("approval_title") or ""),
-            category="agent",
+            category="approval" if event == "approval_requested" else "agent",
             data={"event": event, **payload},
-            channels=["in_app"],
+            channels=channels,
         )
 
     return notify

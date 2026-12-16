@@ -9,7 +9,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ActorType, AuditLog
@@ -20,6 +20,47 @@ DEFAULT_EXPORT_MAX_ROWS = 5000
 MAX_PAGE_LIMIT = 200
 MIN_SUMMARY_HOURS = 1
 MAX_SUMMARY_HOURS = 720
+DEFAULT_RETENTION_DAYS = 0
+MIN_RETENTION_DAYS = 30
+MAX_RETENTION_DAYS = 3650
+
+
+def validate_retention_days(value: int) -> int:
+    """Validate audit log retention policy: ``0`` (unlimited) or ``30..3650`` days."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("retention_days must be an integer")
+    if value == 0:
+        return 0
+    if MIN_RETENTION_DAYS <= value <= MAX_RETENTION_DAYS:
+        return value
+    raise ValueError(
+        f"retention_days must be 0 (unlimited) or between {MIN_RETENTION_DAYS} and "
+        f"{MAX_RETENTION_DAYS} days"
+    )
+
+
+def resolve_org_retention_days(
+    org_settings: dict[str, Any] | None, *, default_days: int = DEFAULT_RETENTION_DAYS
+) -> int:
+    """Resolve effective retention days from ``Organization.settings['audit_retention']``."""
+    try:
+        fallback = validate_retention_days(int(default_days))
+    except (TypeError, ValueError):
+        fallback = DEFAULT_RETENTION_DAYS
+    if not isinstance(org_settings, dict):
+        return fallback
+    section = org_settings.get("audit_retention")
+    if not isinstance(section, dict) or "retention_days" not in section:
+        return fallback
+    raw = section.get("retention_days")
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return fallback
+    try:
+        return validate_retention_days(raw)
+    except ValueError:
+        return fallback
+
+
 CSV_COLUMNS: tuple[str, ...] = (
     "id",
     "created_at",
@@ -321,14 +362,61 @@ class AuditQueryService:
         )
         return payload_bytes, media_type, filename, len(rows)
 
+    async def purge_expired_logs(
+        self,
+        retention_days: int,
+        *,
+        actor_user_id: str | uuid.UUID | None = None,
+        now: datetime | None = None,
+    ) -> int:
+        """Delete tenant audit rows older than ``retention_days`` and log ``audit.purged``."""
+        days = validate_retention_days(retention_days)
+        if days == 0:
+            return 0
+
+        cutoff = _as_utc(now or datetime.now(UTC)) - timedelta(days=days)
+        result = await self.session.execute(
+            delete(AuditLog).where(
+                AuditLog.org_id == self.org_id,
+                AuditLog.created_at < cutoff,
+            )
+        )
+        deleted_count = int(getattr(result, "rowcount", 0) or 0)
+        await self.session.flush()
+
+        if deleted_count > 0:
+            await record_audit(
+                self.session,
+                org_id=self.org_id,
+                actor_user_id=actor_user_id,
+                actor_type=(
+                    ActorType.USER.value if actor_user_id else ActorType.SYSTEM.value
+                ),
+                action="audit.purged",
+                resource_type="audit_log",
+                data={
+                    "deleted_count": deleted_count,
+                    "retention_days": days,
+                    "cutoff": cutoff.isoformat(),
+                },
+            )
+            await self.session.flush()
+
+        return deleted_count
+
 
 __all__ = [
     "CSV_COLUMNS",
     "CSV_FORMULA_PREFIXES",
     "DEFAULT_EXPORT_MAX_ROWS",
+    "DEFAULT_RETENTION_DAYS",
+    "MAX_RETENTION_DAYS",
+    "MIN_RETENTION_DAYS",
     "AuditQueryService",
     "render_audit_csv",
     "render_audit_json",
+    "resolve_org_retention_days",
     "sanitize_csv_cell",
     "serialize_audit_entry",
+    "validate_retention_days",
 ]

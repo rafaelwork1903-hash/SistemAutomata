@@ -6,7 +6,9 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+
+from app.services.audit_query_service import validate_retention_days
 
 AuditActorType = Literal["user", "agent", "system", "webhook"]
 AuditExportFormat = Literal["csv", "json"]
@@ -50,10 +52,30 @@ class AuditSummaryRead(BaseModel):
     by_actor_type: dict[str, int]
 
 
+class AuditRetentionRead(BaseModel):
+    """Effective audit retention policy for an organization."""
+
+    retention_days: int = Field(ge=0, le=3650)
+    auto_purge_enabled: bool
+
+
+class AuditRetentionUpdate(BaseModel):
+    """Strict payload for updating audit retention policy (0 = disabled, or 30..3650)."""
+
+    retention_days: StrictInt
+
+    @field_validator("retention_days")
+    @classmethod
+    def _validate_retention(cls, value: int) -> int:
+        return validate_retention_days(value)
+
+
 __all__ = [
     "AuditActorType",
     "AuditExportFormat",
     "AuditLogPage",
     "AuditLogRead",
+    "AuditRetentionRead",
+    "AuditRetentionUpdate",
     "AuditSummaryRead",
 ]

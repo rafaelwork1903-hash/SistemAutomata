@@ -20,6 +20,13 @@ from app.db.models.integration import (
     PushSubscription,
 )
 from app.db.models.marketplace import TEMPLATE_CATEGORIES, TemplateCategory, WorkflowTemplate
+from app.db.models.mobile_push import (
+    DEFAULT_CHANNELS_ENABLED,
+    MOBILE_PUSH_PLATFORMS,
+    MobilePushDevice,
+    MobilePushPlatform,
+    NotificationPreference,
+)
 from app.db.models.notification import CHANNELS, Channel, DeliveryStatus, Notification
 from app.db.models.organization import PLAN_NAMES, Membership, Organization, Plan
 from app.db.models.sandbox import SANDBOX_STATUSES, SandboxRun, SandboxStatus
@@ -52,6 +59,8 @@ __all__ = [
     "AGENT_RUN_STATUSES",
     "APPROVAL_STATUSES",
     "CHANNELS",
+    "DEFAULT_CHANNELS_ENABLED",
+    "MOBILE_PUSH_PLATFORMS",
     "PLAN_NAMES",
     "PROVIDERS",
     "RUN_STATUSES",
@@ -79,7 +88,10 @@ __all__ = [
     "Integration",
     "IntegrationStatus",
     "Membership",
+    "MobilePushDevice",
+    "MobilePushPlatform",
     "Notification",
+    "NotificationPreference",
     "OrgSSOConfig",
     "Organization",
     "Plan",

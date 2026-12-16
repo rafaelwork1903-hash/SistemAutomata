@@ -10,6 +10,8 @@ from app.schemas.audit import (
     AuditExportFormat,
     AuditLogPage,
     AuditLogRead,
+    AuditRetentionRead,
+    AuditRetentionUpdate,
     AuditSummaryRead,
 )
 from app.schemas.auth import (
@@ -51,7 +53,11 @@ from app.schemas.marketplace import (
 )
 from app.schemas.notification import (
     MarkReadRequest,
+    MobilePushDeviceCreate,
+    MobilePushDeviceRead,
     NotificationList,
+    NotificationPreferenceRead,
+    NotificationPreferenceUpdate,
     NotificationRead,
     PushSubscribeRequest,
     SendNotificationRequest,
@@ -116,6 +122,8 @@ __all__ = [
     "AuditExportFormat",
     "AuditLogPage",
     "AuditLogRead",
+    "AuditRetentionRead",
+    "AuditRetentionUpdate",
     "AuditSummaryRead",
     "AuthContext",
     "BillingCheckoutRequest",
@@ -143,8 +151,12 @@ __all__ = [
     "MembershipDetailed",
     "MembershipRead",
     "MembershipUpdate",
+    "MobilePushDeviceCreate",
+    "MobilePushDeviceRead",
     "NodePosition",
     "NotificationList",
+    "NotificationPreferenceRead",
+    "NotificationPreferenceUpdate",
     "NotificationRead",
     "ObservabilitySummaryRead",
     "OrgQuotasRead",

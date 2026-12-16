@@ -45,7 +45,7 @@ def _deps(context: TenantContext) -> RuntimeDeps:
             user_id=payload.get("user_id") or context.user_id,
             title=title,
             body=str(payload.get("summary") or payload.get("approval_title") or ""),
-            category="agent",
+            category="approval" if event == "approval_requested" else "agent",
             data={"event": event, **payload},
             channels=channels,
         )

@@ -1,7 +1,15 @@
 """Service layer package."""
 
 from app.services.approval_service import ApprovalService
-from app.services.audit_query_service import AuditQueryService, sanitize_csv_cell
+from app.services.audit_query_service import (
+    DEFAULT_RETENTION_DAYS,
+    MAX_RETENTION_DAYS,
+    MIN_RETENTION_DAYS,
+    AuditQueryService,
+    resolve_org_retention_days,
+    sanitize_csv_cell,
+    validate_retention_days,
+)
 from app.services.audit_service import record_audit
 from app.services.billing_service import (
     PLAN_CATALOG,
@@ -22,7 +30,13 @@ from app.services.marketplace_service import (
     MarketplaceService,
     MarketplaceValidationError,
 )
-from app.services.notification_router import DispatchResult, NotificationRouter
+from app.services.notification_router import (
+    DispatchResult,
+    NotificationRouter,
+    is_quiet_hours_active,
+    normalize_channels_enabled,
+    parse_hhmm,
+)
 from app.services.oauth_service import OAUTH_PROVIDERS, OAuthService
 from app.services.quota_service import (
     DEFAULT_QUOTAS,
@@ -53,6 +67,9 @@ from app.services.watchdog import Watchdog
 
 __all__ = [
     "DEFAULT_QUOTAS",
+    "DEFAULT_RETENTION_DAYS",
+    "MAX_RETENTION_DAYS",
+    "MIN_RETENTION_DAYS",
     "OAUTH_PROVIDERS",
     "PLAN_CATALOG",
     "QUOTA_RESOURCE_MAP",
@@ -89,10 +106,15 @@ __all__ = [
     "StripeSignatureError",
     "TaskOrchestrator",
     "Watchdog",
+    "is_quiet_hours_active",
+    "normalize_channels_enabled",
+    "parse_hhmm",
     "record_audit",
+    "resolve_org_retention_days",
     "resolve_quotas",
     "resolve_stripe_event_org_id",
     "sanitize_csv_cell",
     "validate_issuer_url",
+    "validate_retention_days",
     "verify_stripe_signature",
 ]

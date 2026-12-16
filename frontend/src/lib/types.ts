@@ -775,3 +775,51 @@ export const DLQ_STATUS_LABELS: Record<string, string> = {
   dead_letter: "Dead-letter",
 };
 
+export type NotificationChannelKey = "in_app" | "email" | "slack" | "push";
+
+export interface NotificationPreferences {
+  channels_enabled: Record<NotificationChannelKey, boolean>;
+  quiet_hours_enabled: boolean;
+  quiet_start: string;
+  quiet_end: string;
+  timezone: string;
+  bypass_critical_hitl: boolean;
+  updated_at: string | null;
+}
+
+export interface NotificationPreferencesUpdatePayload {
+  channels_enabled: Record<NotificationChannelKey, boolean>;
+  quiet_hours_enabled: boolean;
+  quiet_start: string;
+  quiet_end: string;
+  timezone: string;
+  bypass_critical_hitl: boolean;
+}
+
+export type MobilePushPlatform = "expo" | "fcm" | "apns";
+
+export interface MobilePushDevice {
+  id: string;
+  org_id: string;
+  user_id: string;
+  platform: MobilePushPlatform | string;
+  token_masked: string;
+  device_name: string | null;
+  app_version: string | null;
+  is_active: boolean;
+  last_seen_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MobilePushDeviceCreatePayload {
+  platform: MobilePushPlatform;
+  token: string;
+  device_name?: string;
+  app_version?: string;
+}
+
+export interface AuditRetentionPolicy {
+  retention_days: number;
+  auto_purge_enabled: boolean;
+}

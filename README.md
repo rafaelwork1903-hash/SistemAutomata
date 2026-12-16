@@ -202,6 +202,21 @@ Un administrador puede gestionar la programación de digests desde `/settings/we
 
 El envío manual administrativo se realiza con `POST /api/v1/orgs/digest/send?channels=in_app&window_hours=24`.
 
+### Preferencias de Notificaciones, Push Móvil y Retención de Auditoría (Fase 3E)
+
+La plataforma añade preferencias por usuario y tenant (`notification_preferences`), registro de dispositivos móviles (`mobile_push_devices`, migración `0006_mobile_push_preferences.py` con PostgreSQL `FORCE ROW LEVEL SECURITY`) y purga automática diaria de logs antiguos de auditoría:
+
+- **Horarios silenciosos y canales (`/api/v1/notifications/preferences`, `/settings/profile`):** `GET`/`PUT` (`get_tenant_context`) para activar o desactivar `in_app`, `email`, `slack` y `push`, configurar rangos `quiet_start -> quiet_end` (`HH:MM`, soportando cruce de medianoche ej. `22:00 -> 08:00`) en zona horaria IANA (`ZoneInfo`) y controlar `bypass_critical_hitl` (permitiendo alertas `category="approval"` durante horarios silenciosos).
+- **Dispositivos móviles Push (`/api/v1/notifications/devices`, `/settings/profile`):** `GET`, `POST` (`201`, upsert por `(org_id, token)`) y `DELETE /api/v1/notifications/devices/{device_id}` (`204`) para plataformas `expo`, `fcm` y `apns`, siempre devolviendo tokens enmascarados (`token_masked`). `MobilePushConnector` envía vía Expo/FCM con timeouts explícitos y marca automáticamente `is_active = False` cuando el proveedor reporta `DeviceNotRegistered` o `NotRegistered`.
+- **Retención automática de auditoría (`/api/v1/audit/retention`, `/settings/audit`):** `GET`/`PATCH` (`require_admin`, `StrictInt` `0` = ilimitado o `30..3650` días en `Organization.settings["audit_retention"]`, registrado con `audit.retention_updated`) + tarea programada `audit_retention_sweep` en `WorkerSettings.cron_jobs` (`03:15 UTC`) usando `AuditQueryService.purge_expired_logs` y registrando `audit.purged`.
+
+Configuración en `.env`:
+```bash
+EXPO_ACCESS_TOKEN=
+FCM_SERVER_KEY=
+DEFAULT_AUDIT_RETENTION_DAYS=0
+```
+
 ## Desarrollo del backend en local (sin Docker)
 
 ```bash

@@ -137,6 +137,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ path: stri
   return handleRequest(req, ctx);
 }
 
+export async function PUT(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
+  return handleRequest(req, ctx);
+}
+
 export async function PATCH(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   return handleRequest(req, ctx);
 }

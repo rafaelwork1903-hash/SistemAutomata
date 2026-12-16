@@ -109,6 +109,11 @@ class Settings(BaseSettings):
     billing_portal_return_url: str = "http://localhost:3000/settings/billing"
     sso_state_ttl_seconds: int = 600
 
+    # --- Mobile Push & Audit Retention (Fase 3E) ---
+    expo_access_token: str = ""
+    fcm_server_key: str = ""
+    default_audit_retention_days: int = 0
+
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"

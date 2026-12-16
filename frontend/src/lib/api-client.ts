@@ -10,6 +10,7 @@ import type {
   AuditExportFormat,
   AuditLogPage,
   AuditLogQueryParams,
+  AuditRetentionPolicy,
   AuditSummary,
   BillingCheckoutResponse,
   BillingPortalResponse,
@@ -26,7 +27,11 @@ import type {
   MarketplaceTemplateCreatePayload,
   MarketplaceTemplateUpdatePayload,
   MembershipDetailed,
+  MobilePushDevice,
+  MobilePushDeviceCreatePayload,
   NotificationList,
+  NotificationPreferences,
+  NotificationPreferencesUpdatePayload,
   OAuthAuthorizeResult,
   OAuthProvider,
   OAuthRefreshResult,
@@ -580,6 +585,33 @@ export const api = {
       method: "POST",
     });
   },
+
+  // ---------- Notification Preferences & Mobile Push Devices (Fase 3E) ----------
+  getNotificationPreferences: () =>
+    request<NotificationPreferences>("/api/v1/notifications/preferences"),
+  updateNotificationPreferences: (body: NotificationPreferencesUpdatePayload) =>
+    request<NotificationPreferences>("/api/v1/notifications/preferences", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  listMobilePushDevices: () => request<MobilePushDevice[]>("/api/v1/notifications/devices"),
+  registerMobilePushDevice: (body: MobilePushDeviceCreatePayload) =>
+    request<MobilePushDevice>("/api/v1/notifications/devices", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteMobilePushDevice: (deviceId: string) =>
+    request<void>(`/api/v1/notifications/devices/${encodeURIComponent(deviceId)}`, {
+      method: "DELETE",
+    }),
+
+  // ---------- Audit Retention Policy (Fase 3E) ----------
+  getAuditRetention: () => request<AuditRetentionPolicy>("/api/v1/audit/retention"),
+  updateAuditRetention: (retentionDays: number) =>
+    request<AuditRetentionPolicy>("/api/v1/audit/retention", {
+      method: "PATCH",
+      body: JSON.stringify({ retention_days: retentionDays }),
+    }),
 };
 
 export { API_BASE };

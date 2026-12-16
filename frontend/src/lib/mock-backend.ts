@@ -18,6 +18,9 @@ import type {
   MarketplaceCategory,
   MarketplaceTemplate,
   MembershipDetailed,
+  MobilePushDevice,
+  NotificationChannelKey,
+  NotificationPreferences,
   NotificationRead,
   OAuthProvider,
   ObservabilitySummary,
@@ -118,6 +121,8 @@ export interface MockBackendStore {
   auditLogs: Map<string, AuditLogEntry>;
   webhookDeliveries: Map<string, StoredWebhookDelivery>;
   pushSubscriptions: Map<string, { id: string; userId: string; endpoint: string }>;
+  notificationPreferences: Map<string, NotificationPreferences & { org_id: string; user_id: string }>;
+  mobilePushDevices: Map<string, MobilePushDevice & { token: string }>;
   listeners: Set<RealtimeListener>;
 }
 
@@ -633,6 +638,23 @@ function seedDemoData(store: MockBackendStore) {
     created_at: ts,
   });
 
+  const dev1Id = "dev-demo-1";
+  const dev1Token = "ExponentPushToken[demo-iphone-ops-987654]";
+  store.mobilePushDevices.set(dev1Id, {
+    id: dev1Id,
+    org_id: orgId,
+    user_id: userId,
+    platform: "expo",
+    token: dev1Token,
+    token_masked: maskPushToken(dev1Token),
+    device_name: "iPhone Ops Principal",
+    app_version: "1.4.0",
+    is_active: true,
+    last_seen_at: ts,
+    created_at: ts,
+    updated_at: ts,
+  });
+
   const wfTemplate = WORKFLOW_TEMPLATES[0];
   const wf1Id = "wf-demo-1";
   store.workflows.set(wf1Id, {
@@ -850,6 +872,8 @@ export function createMockBackendStore(): MockBackendStore {
     auditLogs: new Map(),
     webhookDeliveries: new Map(),
     pushSubscriptions: new Map(),
+    notificationPreferences: new Map(),
+    mobilePushDevices: new Map(),
     listeners: new Set(),
   };
   seedDemoData(store);
@@ -2082,36 +2106,60 @@ export function dispatchApiRequest(
 
     if (seg[1] === "test" && method === "POST") {
       const channels = req.query.getAll("channels");
-      const targetChannels = channels.length > 0 ? channels : ["in_app", "push"];
+      const rawChannels = channels.length > 0 ? channels : ["in_app", "push"];
+      const targetChannels = [...new Set(rawChannels)];
+      const prefKey = `${orgId}:${session.userId}`;
+      const pref =
+        store.notificationPreferences.get(prefKey) ??
+        defaultNotificationPreferences(orgId, session.userId);
+      const quietActive = isMockQuietHoursActive(pref);
       const ts = nowIso();
-      if (targetChannels.includes("in_app")) {
-        const nId = makeId();
-        store.notifications.set(nId, {
-          id: nId,
-          org_id: orgId,
-          user_id: session.userId,
-          channel: "in_app",
-          category: "test",
-          title: "Notificación de prueba",
-          body: "Verificación multicanal desde SistemAutomata.",
-          data: { channels: targetChannels },
-          source_task_id: null,
-          delivery_status: "delivered",
-          sent_at: ts,
-          read_at: null,
-          created_at: ts,
-        });
-        emitRealtime(store, orgId, "notification.created", { notification_id: nId });
-      }
-      return {
-        status: 200,
-        body: {
-          dispatched: targetChannels.map((ch) => ({
+      const dispatched: { channel: string; ok: boolean; detail: string | null }[] = [];
+
+      for (const ch of targetChannels) {
+        if (ch !== "in_app" && ch !== "push" && ch !== "email" && ch !== "slack") {
+          dispatched.push({ channel: ch, ok: false, detail: "unknown_channel" });
+          continue;
+        }
+        if (!pref.channels_enabled[ch]) {
+          dispatched.push({ channel: ch, ok: false, detail: "channel_disabled" });
+          continue;
+        }
+        if (ch === "in_app") {
+          const nId = makeId();
+          store.notifications.set(nId, {
+            id: nId,
+            org_id: orgId,
+            user_id: session.userId,
+            channel: "in_app",
+            category: "test",
+            title: "Notificación de prueba",
+            body: "Verificación multicanal desde SistemAutomata.",
+            data: { channels: targetChannels },
+            source_task_id: null,
+            delivery_status: "delivered",
+            sent_at: ts,
+            read_at: null,
+            created_at: ts,
+          });
+          emitRealtime(store, orgId, "notification.created", { notification_id: nId });
+          dispatched.push({
             channel: ch,
             ok: true,
-            detail: ch === "in_app" ? "Entregada en bandeja in-app" : "Simulada en modo local",
-          })),
-        },
+            detail: quietActive ? "quiet_hours_active" : "Entregada en bandeja in-app",
+          });
+          continue;
+        }
+        if (quietActive) {
+          dispatched.push({ channel: ch, ok: false, detail: "quiet_hours_active" });
+          continue;
+        }
+        dispatched.push({ channel: ch, ok: true, detail: "Simulada en modo local" });
+      }
+
+      return {
+        status: 200,
+        body: { dispatched },
       };
     }
 
@@ -2138,6 +2186,128 @@ export function dispatchApiRequest(
         endpoint: String(body.endpoint ?? ""),
       });
       return { status: 201, body: { id, ok: true } };
+    }
+
+    if (seg[1] === "preferences" && seg.length === 2) {
+      const prefKey = `${orgId}:${session.userId}`;
+      const existing = store.notificationPreferences.get(prefKey);
+      if (method === "GET") {
+        const pref = existing ?? defaultNotificationPreferences(orgId, session.userId);
+        return {
+          status: 200,
+          body: {
+            channels_enabled: { ...pref.channels_enabled },
+            quiet_hours_enabled: pref.quiet_hours_enabled,
+            quiet_start: pref.quiet_start,
+            quiet_end: pref.quiet_end,
+            timezone: pref.timezone,
+            bypass_critical_hitl: pref.bypass_critical_hitl,
+            updated_at: pref.updated_at,
+          },
+        };
+      }
+      if (method === "PUT") {
+        const parsed = validateNotificationPreferenceBody(body);
+        if (typeof parsed === "string") {
+          return { status: 422, body: { detail: parsed } };
+        }
+        const updated: NotificationPreferences & { org_id: string; user_id: string } = {
+          org_id: orgId,
+          user_id: session.userId,
+          channels_enabled: parsed.channels_enabled,
+          quiet_hours_enabled: parsed.quiet_hours_enabled,
+          quiet_start: parsed.quiet_start,
+          quiet_end: parsed.quiet_end,
+          timezone: parsed.timezone,
+          bypass_critical_hitl: parsed.bypass_critical_hitl,
+          updated_at: nowIso(),
+        };
+        store.notificationPreferences.set(prefKey, updated);
+        return {
+          status: 200,
+          body: {
+            channels_enabled: { ...updated.channels_enabled },
+            quiet_hours_enabled: updated.quiet_hours_enabled,
+            quiet_start: updated.quiet_start,
+            quiet_end: updated.quiet_end,
+            timezone: updated.timezone,
+            bypass_critical_hitl: updated.bypass_critical_hitl,
+            updated_at: updated.updated_at,
+          },
+        };
+      }
+    }
+
+    if (seg[1] === "devices" && seg.length === 2 && method === "GET") {
+      const items = [...store.mobilePushDevices.values()]
+        .filter((d) => d.org_id === orgId && d.user_id === session.userId)
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+        .map(serializeMobileDevice);
+      return { status: 200, body: items };
+    }
+
+    if (seg[1] === "devices" && seg.length === 2 && method === "POST") {
+      const platform = body.platform;
+      if (platform !== "expo" && platform !== "fcm" && platform !== "apns") {
+        return { status: 422, body: { detail: "platform must be 'expo', 'fcm', or 'apns'" } };
+      }
+      if (typeof body.token !== "string") {
+        return { status: 422, body: { detail: "token must be a string" } };
+      }
+      const token = body.token.trim();
+      if (token.length < 8 || token.length > 512 || /\s/.test(token)) {
+        return {
+          status: 422,
+          body: { detail: "Push token must be 8..512 non-whitespace characters" },
+        };
+      }
+      const deviceName =
+        typeof body.device_name === "string" && body.device_name.trim()
+          ? body.device_name.trim().slice(0, 120)
+          : null;
+      const appVersion =
+        typeof body.app_version === "string" && body.app_version.trim()
+          ? body.app_version.trim().slice(0, 40)
+          : null;
+      const ts = nowIso();
+      const existing = [...store.mobilePushDevices.values()].find(
+        (d) => d.org_id === orgId && d.token === token,
+      );
+      if (existing) {
+        existing.user_id = session.userId;
+        existing.platform = platform;
+        existing.device_name = deviceName;
+        existing.app_version = appVersion;
+        existing.is_active = true;
+        existing.last_seen_at = ts;
+        existing.updated_at = ts;
+        return { status: 201, body: serializeMobileDevice(existing) };
+      }
+      const created: MobilePushDevice & { token: string } = {
+        id: makeId(),
+        org_id: orgId,
+        user_id: session.userId,
+        platform,
+        token,
+        token_masked: maskPushToken(token),
+        device_name: deviceName,
+        app_version: appVersion,
+        is_active: true,
+        last_seen_at: ts,
+        created_at: ts,
+        updated_at: ts,
+      };
+      store.mobilePushDevices.set(created.id, created);
+      return { status: 201, body: serializeMobileDevice(created) };
+    }
+
+    if (seg[1] === "devices" && seg[2] && seg.length === 3 && method === "DELETE") {
+      const dev = store.mobilePushDevices.get(seg[2]);
+      if (!dev || dev.org_id !== orgId || dev.user_id !== session.userId) {
+        return { status: 404, body: { detail: "Device not found" } };
+      }
+      store.mobilePushDevices.delete(dev.id);
+      return { status: 204 };
     }
 
     if (seg.length === 2 && method === "DELETE") {
@@ -3141,6 +3311,55 @@ export function dispatchApiRequest(
       };
     }
 
+    if (seg[1] === "retention" && seg.length === 2 && method === "GET") {
+      const org = store.organizations.get(orgId);
+      const section = (org?.settings?.audit_retention ?? null) as { retention_days?: unknown } | null;
+      const rawDays = section?.retention_days;
+      const days =
+        typeof rawDays === "number" &&
+        Number.isInteger(rawDays) &&
+        (rawDays === 0 || (rawDays >= 30 && rawDays <= 3650))
+          ? rawDays
+          : 0;
+      return {
+        status: 200,
+        body: { retention_days: days, auto_purge_enabled: days > 0 },
+      };
+    }
+
+    if (seg[1] === "retention" && seg.length === 2 && method === "PATCH") {
+      const org = store.organizations.get(orgId);
+      if (!org) return { status: 404, body: { detail: "Organization not found" } };
+      const rawDays = body.retention_days;
+      if (
+        typeof rawDays !== "number" ||
+        !Number.isInteger(rawDays) ||
+        (rawDays !== 0 && (rawDays < 30 || rawDays > 3650))
+      ) {
+        return {
+          status: 422,
+          body: { detail: "retention_days must be 0 (unlimited) or between 30 and 3650 days" },
+        };
+      }
+      org.settings = {
+        ...(org.settings ?? {}),
+        audit_retention: { retention_days: rawDays },
+      };
+      recordMockAudit(store, {
+        orgId,
+        actorUserId: session.userId,
+        actorType: "user",
+        action: "audit.retention_updated",
+        resourceType: "organization",
+        resourceId: org.id,
+        data: { retention_days: rawDays, auto_purge_enabled: rawDays > 0 },
+      });
+      return {
+        status: 200,
+        body: { retention_days: rawDays, auto_purge_enabled: rawDays > 0 },
+      };
+    }
+
     return { status: 404, body: { detail: "Ruta de auditoría no encontrada." } };
   }
 
@@ -3238,4 +3457,137 @@ export function dispatchApiRequest(
   }
 
   return { status: 404, body: { detail: `Endpoint /api/v1/${seg.join("/")} no encontrado.` } };
+}
+
+const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+const ALLOWED_CHANNELS: NotificationChannelKey[] = ["in_app", "email", "slack", "push"];
+
+function maskPushToken(token: string): string {
+  const clean = token.trim();
+  if (clean.length <= 8) return "*".repeat(clean.length);
+  if (clean.length <= 20) return `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+  return `${clean.slice(0, 10)}...${clean.slice(-6)}`;
+}
+
+function serializeMobileDevice(dev: MobilePushDevice & { token: string }): MobilePushDevice {
+  const { token: _secretToken, ...publicFields } = dev;
+  return { ...publicFields, token_masked: maskPushToken(_secretToken) };
+}
+
+function defaultNotificationPreferences(
+  orgId: string,
+  userId: string,
+): NotificationPreferences & { org_id: string; user_id: string } {
+  return {
+    org_id: orgId,
+    user_id: userId,
+    channels_enabled: { in_app: true, email: true, slack: true, push: true },
+    quiet_hours_enabled: false,
+    quiet_start: "22:00",
+    quiet_end: "08:00",
+    timezone: "UTC",
+    bypass_critical_hitl: true,
+    updated_at: null,
+  };
+}
+
+function isMockQuietHoursActive(
+  pref: Pick<NotificationPreferences, "quiet_hours_enabled" | "quiet_start" | "quiet_end" | "timezone">,
+  now: Date = new Date(),
+): boolean {
+  if (!pref.quiet_hours_enabled) return false;
+  const parseMin = (hhmm: string): number => {
+    const [h, m] = hhmm.split(":").map(Number);
+    return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+  };
+  const startMin = parseMin(pref.quiet_start);
+  const endMin = parseMin(pref.quiet_end);
+  if (startMin === endMin) return false;
+
+  let currentMin = now.getUTCHours() * 60 + now.getUTCMinutes();
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: pref.timezone || "UTC",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(now);
+    const hourVal = Number(parts.find((p) => p.type === "hour")?.value ?? now.getUTCHours()) % 24;
+    const minVal = Number(parts.find((p) => p.type === "minute")?.value ?? now.getUTCMinutes());
+    if (Number.isFinite(hourVal) && Number.isFinite(minVal)) {
+      currentMin = hourVal * 60 + minVal;
+    }
+  } catch {
+    // Fallback to UTC if timezone is unavailable
+  }
+
+  if (startMin < endMin) {
+    return startMin <= currentMin && currentMin < endMin;
+  }
+  return currentMin >= startMin || currentMin < endMin;
+}
+
+function validateNotificationPreferenceBody(
+  body: Record<string, unknown>,
+):
+  | {
+      channels_enabled: Record<NotificationChannelKey, boolean>;
+      quiet_hours_enabled: boolean;
+      quiet_start: string;
+      quiet_end: string;
+      timezone: string;
+      bypass_critical_hitl: boolean;
+    }
+  | string {
+  const rawChannels = body.channels_enabled;
+  const channels: Record<NotificationChannelKey, boolean> = {
+    in_app: true,
+    email: true,
+    slack: true,
+    push: true,
+  };
+  if (rawChannels !== undefined) {
+    if (typeof rawChannels !== "object" || rawChannels === null || Array.isArray(rawChannels)) {
+      return "channels_enabled must be an object";
+    }
+    for (const [k, v] of Object.entries(rawChannels as Record<string, unknown>)) {
+      if (!ALLOWED_CHANNELS.includes(k as NotificationChannelKey)) {
+        return `Unsupported notification channel '${k}'`;
+      }
+      if (typeof v !== "boolean") {
+        return `Channel toggle '${k}' must be boolean`;
+      }
+      channels[k as NotificationChannelKey] = v;
+    }
+  }
+  const quietHoursEnabled = body.quiet_hours_enabled ?? false;
+  if (typeof quietHoursEnabled !== "boolean") {
+    return "quiet_hours_enabled must be boolean";
+  }
+  const bypassHitl = body.bypass_critical_hitl ?? true;
+  if (typeof bypassHitl !== "boolean") {
+    return "bypass_critical_hitl must be boolean";
+  }
+  const quietStart = typeof body.quiet_start === "string" ? body.quiet_start.trim() : "22:00";
+  const quietEnd = typeof body.quiet_end === "string" ? body.quiet_end.trim() : "08:00";
+  if (!HHMM_RE.test(quietStart) || !HHMM_RE.test(quietEnd)) {
+    return "quiet_start and quiet_end must use HH:MM (00:00..23:59)";
+  }
+  const timezone = typeof body.timezone === "string" ? body.timezone.trim() : "UTC";
+  if (!timezone || timezone.length > 64) {
+    return "timezone must be a valid non-empty IANA timezone";
+  }
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: timezone });
+  } catch {
+    return `Unknown IANA timezone '${timezone}'`;
+  }
+  return {
+    channels_enabled: channels,
+    quiet_hours_enabled: quietHoursEnabled,
+    quiet_start: quietStart,
+    quiet_end: quietEnd,
+    timezone,
+    bypass_critical_hitl: bypassHitl,
+  };
 }

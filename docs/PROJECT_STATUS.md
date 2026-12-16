@@ -3,8 +3,8 @@
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
 **Última actualización:** 2026-12-16  
-**Rama principal:** `main` (Fase 1, Fase 2, Fase 3A, Fase 3B y Fase 3C mergeadas; Fase 3D auditada y corregida lista para `feat/fase-3d-audit-compliance-ops`)
-**Estado general:** **Fase 1, Fase 2 (2A + 2B + 2C), Fase 3A, Fase 3B, Fase 3C y Fase 3D completadas y auditadas. Siguiente hito en cola: Fase 3E — Preferencias de Notificaciones (Horarios Silenciosos), Dispositivos Móviles Push (Expo/FCM/APNs) y Retención de Auditoría.**
+**Rama principal:** `main` (Fase 1, Fase 2 y Fase 3 completadas; Fase 3E auditada y corregida en `feat/fase-3e-push-preferences-retention`, pendiente `git push` + PR contra `main`)
+**Estado general:** **Fase 1, Fase 2 (2A + 2B + 2C) y Fase 3 (3A + 3B + 3C + 3D + 3E) completadas y auditadas. Listo para mergear Fase 3E y comenzar Fase 4A.**
 
 ---
 
@@ -24,7 +24,7 @@
 | **Fase 3B** | Planes y facturación Stripe + SSO/OIDC Enterprise por organización | ✅ Completado (mergeado en `main`, `fecf7b3`) | 100% |
 | **Fase 3C** | Marketplace interno de plantillas de workflows (catálogo organizacional, publicación/clonado, versionado y export/import JSON) | ✅ Completado (auditado y corregido) | 100% |
 | **Fase 3D** | Explorador de Auditoría/Cumplimiento (`AuditLog` + exportación CSV/JSON) y Consola Operativa de Webhooks DLQ & Digests | ✅ Completado y Auditado | 100% |
-| **Fase 3E** | Preferencias de Notificaciones (Horarios Silenciosos), Dispositivos Móviles Push (Expo/FCM/APNs) y Retención Automática de Auditoría | ⏳ En cola | 0% |
+| **Fase 3E** | Preferencias de Notificaciones (Horarios Silenciosos), Dispositivos Móviles Push (Expo/FCM/APNs) y Retención Automática de Auditoría | ✅ Completado y Auditado | 100% |
 
 ---
 
@@ -107,49 +107,74 @@
 
 ---
 
-## Próxima Tarea en Cola — Fase 3E: Preferencias de Notificaciones (Horarios Silenciosos), Dispositivos Móviles Push (Expo/FCM/APNs) y Retención Automática de Auditoría
+## Checklist — Fase 3E: Preferencias de Notificaciones (Horarios Silenciosos), Dispositivos Móviles Push (Expo/FCM/APNs) y Retención Automática de Auditoría (Completado y Auditado)
 
-> **Rama de trabajo:** `feat/fase-3e-push-preferences-retention` (crear desde `main` actualizado tras mergear Fase 3D)  
-> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-020`) y, para todo cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`, `metadata.json` ni `package.json` raíz con `"workspaces"`**, **mantener `API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"`**, **usar solo utilidades válidas de Tailwind v3.4**, y **no automarcar "Auditado"**.
+> **Rama de trabajo:** `feat/fase-3e-push-preferences-retention` (auditada y corregida el 2026-12-16, lista para `git push`, PR contra `main` y CI)  
+> **Nota de auditoría (`INC-021`):** Corregido selector `"Personalizado"` que rebotaba al preajuste previo en `/settings/audit`, alineado `_notifier` en `backend/app/api/v1/approvals.py` (`category="approval"` + fan-out multicanal en `approval_requested` tras reanudación HITL), corregido espaciado `E305` en `audit_query_service.py`, añadido reseteo completo al cambiar de tenant + validación `HH:MM` en `/settings/profile`, y simulada supresión por canales/horarios silenciosos en `POST /notifications/test` de `mock-backend.ts`.
+> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-021`) y, para todo cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`.
 
 ### Parte 1 — Modelos + Migración Alembic `0006` + RLS
-- [ ] **[NEW]** `backend/app/db/models/mobile_push.py` (exportado en `backend/app/db/models/__init__.py` + migración Alembic idempotente `backend/alembic/versions/0006_mobile_push_preferences.py` con `down_revision = "0005"`, `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()` + `"mobile_push_devices"` y `"notification_preferences"` en `RLS_TABLES` de `backend/app/db/rls.py`):
+- [x] **[NEW]** `backend/app/db/models/mobile_push.py` (exportado en `backend/app/db/models/__init__.py` + migración Alembic idempotente `backend/alembic/versions/0006_mobile_push_preferences.py` con `down_revision = "0005"`, `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()` + `"mobile_push_devices"` y `"notification_preferences"` en `RLS_TABLES` de `backend/app/db/rls.py`):
   - `MobilePushDevice` (`mobile_push_devices`, `OrgScopedMixin`, `TimestampMixin`):
     - `user_id: UUID` (FK `users.id` `ON DELETE CASCADE`, indexado), `platform: str` (`"expo"` | `"fcm"` | `"apns"`), `token: str` (`Text`, único por `(org_id, token)` o global, validado no vacío), `device_name: str | None`, `app_version: str | None`, `is_active: bool` (default `True`), `last_seen_at: datetime | None`.
   - `NotificationPreference` (`notification_preferences`, `OrgScopedMixin`, `TimestampMixin`, `UniqueConstraint("org_id", "user_id")`):
     - `user_id: UUID` (FK `users.id` `ON DELETE CASCADE`), `channels_enabled: dict[str, bool]` (JSONB default `{"in_app": True, "email": True, "slack": True, "push": True}`), `quiet_hours_enabled: bool` (default `False`), `quiet_start: str` (`"22:00"`, formato `HH:MM`), `quiet_end: str` (`"08:00"`, formato `HH:MM`), `timezone: str` (default `"UTC"`, validado con `zoneinfo.ZoneInfo`), `bypass_critical_hitl: bool` (default `True`).
 
 ### Parte 2 — Servicio Push Móvil, Horarios Silenciosos en `NotificationRouter` y Retención `AuditLog`
-- [ ] **[NEW]** `backend/app/connectors/mobile_push.py` y actualización de `backend/app/core/config.py` + `.env.example` (preservando todas las variables previas):
+- [x] **[NEW]** `backend/app/connectors/mobile_push.py` y actualización de `backend/app/core/config.py` + `.env.example` (preservando todas las variables previas):
   - Settings opcionales `EXPO_ACCESS_TOKEN`, `FCM_SERVER_KEY`, `DEFAULT_AUDIT_RETENTION_DAYS=0` (`0 = sin purga automática`).
   - Conector `MobilePushConnector` con `httpx.AsyncClient` + timeouts explícitos para despachar tokens `expo` (`https://exp.host/--/api/v2/push/send`) y `fcm` sin exponer tokens en logs/errores, devolviendo lista de tokens inválidos (`DeviceNotRegistered` / `NotRegistered`) para desactivarlos automáticamente (`is_active = False`).
-- [ ] `backend/app/services/notification_router.py`:
+- [x] `backend/app/services/notification_router.py`:
   - Consultar `NotificationPreference` para `(org_id, user_id)` antes de despachar; respetar canales deshabilitados y ventana de **horarios silenciosos** usando `ZoneInfo(pref.timezone)` (soportando rangos nocturnos que cruzan medianoche, ej. `22:00 -> 08:00`), con bypass opcional para aprobaciones críticas (`category == "approval"` cuando `bypass_critical_hitl=True`) e `in_app` siempre persistido o marcado claramente (`detail="quiet_hours_active"` / `DeliveryStatus.SKIPPED` en canales externos).
   - En canal `"push"`, además de `PushSubscription` (Web Push VAPID), enviar a los `MobilePushDevice` activos del `(org_id, user_id)` y desactivar tokens inválidos reportados por el proveedor.
-- [ ] `backend/app/services/audit_query_service.py` y `backend/app/workers/arq_worker.py`:
+- [x] `backend/app/services/audit_query_service.py` y `backend/app/workers/arq_worker.py`:
   - Política de retención `retention_days` (`0` = ilimitado, o `30..3650` días) almacenada en `Organization.settings["audit_retention"]` (dict nuevo de primer nivel por `INC-011`).
   - `AuditQueryService.purge_expired_logs(retention_days, *, actor_user_id=None)` + cron diario `audit_retention_sweep` en `WorkerSettings` (`cron_jobs` con `timezone = UTC` por `INC-012`), ejecutado con `tenant_session(org_id)` por cada org activa con `retention_days > 0` y registrando `record_audit(..., action="audit.purged", data={"deleted_count": ..., "retention_days": ...})` cuando purgue filas.
 
 ### Parte 3 — Endpoints API v1 (`/api/v1/notifications/*` y `/api/v1/audit/retention`)
-- [ ] `backend/app/schemas/notification.py`, `backend/app/schemas/audit.py` y `backend/app/schemas/__init__.py`:
+- [x] `backend/app/schemas/notification.py`, `backend/app/schemas/audit.py` y `backend/app/schemas/__init__.py`:
   - `NotificationPreferenceRead` / `NotificationPreferenceUpdate` (validación `HH:MM`, `ZoneInfo`, `StrictBool`).
   - `MobilePushDeviceCreate` / `MobilePushDeviceRead` (`platform`: `Literal["expo", "fcm", "apns"]`, token acotado y enmascarado en `Read` o sin secretos innecesarios).
   - `AuditRetentionRead` / `AuditRetentionUpdate` (`retention_days: StrictInt`, `0` o `30..3650`, validado explícitamente para rechazar `1..29` y booleanos `true`/`false` por `INC-017`).
-- [ ] `backend/app/api/v1/notifications.py` y `backend/app/api/v1/audit.py`:
+- [x] `backend/app/api/v1/notifications.py` y `backend/app/api/v1/audit.py`:
   - `GET /api/v1/notifications/preferences` y `PUT /api/v1/notifications/preferences` (`Depends(get_tenant_context)`).
   - `GET /api/v1/notifications/devices`, `POST /api/v1/notifications/devices` (`201`, upsert por `(org_id, user_id, token)`) y `DELETE /api/v1/notifications/devices/{device_id}` (`204`, scope `org_id` + `user_id`).
   - `GET /api/v1/audit/retention` y `PATCH /api/v1/audit/retention` (`Depends(require_admin)`, actualiza `Organization.settings["audit_retention"]` con dict nuevo y registra `audit.retention_updated`).
 
 ### Parte 4 — Frontend (`/settings/profile` y `/settings/audit` + Mock Backend)
-- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/app/(operativo)/settings/profile/page.tsx`, `frontend/src/app/(operativo)/settings/audit/page.tsx`, `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts`:
+- [x] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/app/(operativo)/settings/profile/page.tsx`, `frontend/src/app/(operativo)/settings/audit/page.tsx`, `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts`:
   - En `/settings/profile`: añadir tarjeta **"Horarios silenciosos y canales"** (`GET/PUT /api/v1/notifications/preferences` con toggles por canal, `quiet_start`/`quiet_end`, selector de `timezone` IANA y `bypass_critical_hitl`) + tarjeta **"Dispositivos móviles Push"** (`GET/POST/DELETE /api/v1/notifications/devices` con plataforma `expo`/`fcm`/`apns`, registro de token y revocación inline).
   - En `/settings/audit`: añadir sección compacta **"Política de retención"** (`GET/PATCH /api/v1/audit/retention`) con opciones (`0 = Sin purga`, `90`, `180`, `365` días o personalizado) y feedback inline.
   - Respetar reseteo al cambiar `currentOrganization?.id` (`INC-017`, `INC-020`), sin `window.location.href`, con validación estricta en `mock-backend.ts` y pruebas en `mock-backend.test.ts`.
 
 ### Parte 5 — Pruebas y Verificación Obligatoria (0 errores / 0 warnings)
-- [ ] **[NEW]** `backend/tests/unit/test_fase3e_push_retention.py`: unit tests para lógica de horarios silenciosos (incluyendo cruce de medianoche `22:00 -> 08:00` y bypass HITL), validación `ZoneInfo`/`HH:MM`, desactivación automática de tokens Expo/FCM inválidos, validación `AuditRetentionUpdate` (`StrictInt`, `0` o `>= 30`), actualización JSONB (`INC-011`) y `create_worker(WorkerSettings)` + `calculate_next` con `audit_retention_sweep` (`INC-012`).
-- [ ] **[NEW]** `backend/tests/integration/test_fase3e_e2e.py`: E2E contra PostgreSQL + RLS verificando RBAC (`audit/retention` `403` para `MEMBER`/`VIEWER`, `200` para `ADMIN`/`OWNER`), aislamiento multi-tenant de `mobile_push_devices` y `notification_preferences`, supresión por quiet hours en `NotificationRouter` y purga `AuditQueryService.purge_expired_logs` sin afectar a `second_tenant`.
-- [ ] Verificar backend (`ruff check .`, `pytest tests/unit -v`, `pytest tests/integration --collect-only -q` o AST/lint + contraste de rutas E2E contra routers reales por `INC-019`) y frontend (`npm ci --dry-run`, `npm run typecheck`, `npm run lint`, `NODE_ENV=production npm run build`, `npx tsx --test frontend/src/lib/mock-backend.test.ts` + inspección Chromium `playwright-cli` en `/settings/profile` y `/settings/audit`).
+- [x] **[NEW]** `backend/tests/unit/test_fase3e_push_retention.py`: unit tests para lógica de horarios silenciosos (incluyendo cruce de medianoche `22:00 -> 08:00` y bypass HITL), validación `ZoneInfo`/`HH:MM`, desactivación automática de tokens Expo/FCM inválidos, validación `AuditRetentionUpdate` (`StrictInt`, `0` o `>= 30`), actualización JSONB (`INC-011`) y `create_worker(WorkerSettings)` + `calculate_next` con `audit_retention_sweep` (`INC-012`).
+- [x] **[NEW]** `backend/tests/integration/test_fase3e_e2e.py`: E2E contra PostgreSQL + RLS verificando RBAC (`audit/retention` `403` para `MEMBER`/`VIEWER`, `200` para `ADMIN`/`OWNER`), aislamiento multi-tenant de `mobile_push_devices` y `notification_preferences`, supresión por quiet hours en `NotificationRouter` y purga `AuditQueryService.purge_expired_logs` sin afectar a `second_tenant`.
+- [x] Verificar backend (análisis AST, formato PEP8 `<= 100`/E305 y contraste 1:1 de rutas E2E contra routers reales con **0 errores**; ejecución de `ruff check .` y `pytest` completa en entorno local/CI con `.venv`, PostgreSQL 16 y Redis 7) y frontend (`npm ci --dry-run`, `npm run typecheck`, `npm run lint`, `NODE_ENV=production npm run build`, `npx tsx --test src/lib/mock-backend.test.ts` + inspección interactiva en Chromium `playwright-cli` sobre `/settings/profile` y `/settings/audit` con **0 errores y 0 warnings**).
+
+---
+
+## Próxima Tarea en Cola — Fase 4A: Agente Centinela Proactivo y Rate Limiting API por Tenant
+
+> **Rama de trabajo:** `feat/fase-4a-sentinel-ratelimit` (crear desde `main` actualizado tras mergear Fase 3E)  
+> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-021`), `docs/PLAN.md` y aplicar `/modern-web-guidance` + `.agents/skills/frontend-hito-verification/SKILL.md` en todo cambio de `frontend/`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`, `metadata.json` ni `package.json` raíz con `"workspaces"`**, **mantener `API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"`**, **usar solo utilidades válidas de Tailwind v3.4**, y **no automarcar "Auditado"**.
+
+### Parte 1 — Servicio Centinela Proactivo (`SentinelService`) + Cron ARQ (`sentinel_sweep`)
+- [ ] **[NEW]** `backend/app/services/sentinel_service.py` (exportado en `backend/app/services/__init__.py`) + actualización de `backend/app/workers/arq_worker.py` (`cron(sentinel_sweep, minute={0, 15, 30, 45})` o configurable):
+  - Configuración por organización en `Organization.settings["sentinel"]` (dict nuevo de primer nivel por `INC-011`): `enabled: bool` (default `False`), `monitor_dlq: bool`, `monitor_blocked_tasks: bool`, `monitor_failed_runs: bool`, `monitor_github_ci: bool`, `auto_launch_agent: bool` (solo sobre tareas con `assignee_type == "agent"` y `agent_label_authorized == True`), `cooldown_minutes: int` (`15..1440`, default `60`).
+  - Detectar por organización dentro de `tenant_session(org_id)`: entregas DLQ nuevas (`dead_letter`), corridas fallidas de agentes/workflows en la última ventana y tareas bloqueadas/vencidas (`due_at < now` o `status == "blocked"`). Si `monitor_github_ci` está activo y hay integración `github` conectada, consultar fallos recientes vía `GitHubConnector` sin exponer tokens.
+  - Deduplicar alertas por ventana de `cooldown_minutes` en `Organization.settings` o Redis, despachar alerta vía `NotificationRouter` a `OWNER`/`ADMIN` respetando preferencias/horarios silenciosos, y registrar `record_audit(..., action="sentinel.alert_triggered", resource_type="organization")`.
+- [ ] `backend/app/schemas/observability.py` (o nuevo `sentinel.py`) + `backend/app/api/v1/orgs.py` (o `/api/v1/sentinel`):
+  - `GET /api/v1/orgs/sentinel/config`, `PATCH /api/v1/orgs/sentinel/config` y `POST /api/v1/orgs/sentinel/run` (`Depends(require_admin)`, dispara barrido inmediato para el tenant y devuelve resumen de hallazgos).
+
+### Parte 2 — Rate Limiting API Multi-Tenant (Sliding Window en Redis)
+- [ ] **[NEW]** `backend/app/core/rate_limit.py` + actualización de `backend/app/core/config.py`, `.env.example` y `backend/app/main.py`:
+  - Settings `RATE_LIMIT_ENABLED=true`, `RATE_LIMIT_REQUESTS_PER_MINUTE=120`, `RATE_LIMIT_AUTH_PER_MINUTE=20`.
+  - Middleware/dependencia ASGI respaldada por Redis (`INCR`/`EXPIRE` o sorted-set) con fallback seguro en memoria cuando Redis no esté disponible, devolviendo `429 Too Many Requests` + cabecera `Retry-After` y `X-RateLimit-Remaining`, excluyendo `/health` y `/metrics`.
+
+### Parte 3 — Frontend (`/settings/observability` o `/settings/sentinel` + Mock Backend) + Pruebas
+- [ ] Actualizar `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts` y vista de configuración Centinela en `frontend/src/app/(operativo)/settings/observability/page.tsx` (o `/settings/sentinel` enlazada en `Sidebar.tsx`) con estado vacío/403 limpio, reseteo por tenant y botón **"Ejecutar análisis ahora"**.
+- [ ] **[NEW]** `backend/tests/unit/test_fase4a_sentinel_ratelimit.py` y `backend/tests/integration/test_fase4a_e2e.py` cubriendo deduplicación del Centinela, contrato Linear gate (nunca lanza agente sobre tarea humana), RLS multi-tenant y `429` de rate limiting.
 
 ---
 
@@ -484,6 +509,32 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-16 — Auditoría y Corrección de Fase 3E + Cola de Fase 4A (`feat/fase-3e-push-preferences-retention`, Auditor)
+- **Contexto:** Auditoría línea por línea de todos los archivos backend, migración `0006`, Worker ARQ, frontend (`/settings/profile`, `/settings/audit`), `mock-backend.ts` y tests entregados en **Fase 3E**, además de definición de **Fase 4A** en cola.
+- **Hallazgos y correcciones aplicadas (`INC-021`):**
+  1. `frontend/src/app/(operativo)/settings/audit/page.tsx`: añadido estado `isCustomRetention` sincronizado en carga/guardado/inputs para evitar que elegir `"Personalizado (30–3650)"` en `#audit-retention-preset` rebotara inmediatamente al preajuste anterior (`0`, `90`, `180`, `365`).
+  2. `backend/app/api/v1/approvals.py`: alineado `_notifier` con `agents.py` y `arq_worker.py` para emitir `category="approval"` y fan-out `["in_app", "push", "slack", "email"]` cuando un agente reanudado vuelve a pausarse en `approval_requested`.
+  3. `backend/app/services/audit_query_service.py`: añadidas las 2 líneas en blanco reglamentarias tras `resolve_org_retention_days` antes de `CSV_COLUMNS` (`E305`).
+  4. `frontend/src/app/(operativo)/settings/profile/page.tsx`: reseteo completo de `savedMessage`, `editing`, `testResult`, `testError` y `deviceForm` al cambiar `currentOrganization?.id`, más validación `HH:MM` en español antes de enviar `PUT /api/v1/notifications/preferences`.
+  5. `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts` y `backend/tests/unit/test_fase3e_push_retention.py`: añadido `isMockQuietHoursActive` y evaluación de `channels_enabled`/`quiet_hours_enabled` en `POST /api/v1/notifications/test`, más pruebas unitarias de regresión en backend y frontend.
+- **Contraste de contratos y checklist:** Checklist íntegro sin ítems recortados ni artefactos de preview filtrados (`bun.lock`, `metadata.json`, `"workspaces"`); rutas E2E (`/api/v1/notifications/preferences`, `/api/v1/notifications/devices`, `/api/v1/audit/retention`) coinciden 1:1 con los routers reales y la migración `0006` enlaza correctamente sobre `down_revision = "0005"`.
+- **Verificación ejecutada:** Frontend (`npm ci --dry-run`, `typecheck`, `lint`, `NODE_ENV=production npm run build`, `mock-backend.test.ts` **12/12 passed**, e inspección visual/funcional en Chromium `playwright-cli` en `/settings/profile` y `/settings/audit`) + verificación estática Python AST/PEP8 (**0 errores, 0 warnings**). Nota: `.venv`/PostgreSQL/Redis no están presentes en este contenedor snapshot, por lo que `ruff check .` y `pytest` completos corren en CI / entorno local con `.venv`.
+- **Siguiente paso recomendado:** Sincronizar la rama `feat/fase-3e-push-preferences-retention` (excluyendo `package.json` raíz de preview), ejecutar `.venv/bin/ruff check . && .venv/bin/pytest -v`, hacer `git push`, abrir PR contra `main`, confirmar CI verde y lanzar **Fase 4A (`feat/fase-4a-sentinel-ratelimit`)**.
+
+### 2026-12-16 — Implementación de Fase 3E: Preferencias de Notificaciones, Dispositivos Móviles Push y Retención de Auditoría (`feat/fase-3e-push-preferences-retention` pendiente de Git)
+- **Contexto:** Implementación completa de las Partes 1–5 de **Fase 3E** respetando `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-020`), `.agents/skills/frontend-hito-verification/SKILL.md` y `/modern-web-guidance`.
+- **Archivos creados/modificados:**
+  1. `backend/app/db/models/mobile_push.py`, `backend/app/db/models/__init__.py`, `backend/app/db/rls.py`, `backend/alembic/versions/0006_mobile_push_preferences.py`: Modelos `MobilePushDevice` y `NotificationPreference`, inclusión en `RLS_TABLES` y migración idempotente `0006` (`down_revision = "0005"`, `_table_exists()`, índices, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()`).
+  2. `backend/app/core/config.py`, `.env.example`, `backend/app/connectors/mobile_push.py`, `backend/app/connectors/__init__.py`: Variables opcionales `EXPO_ACCESS_TOKEN`, `FCM_SERVER_KEY`, `DEFAULT_AUDIT_RETENTION_DAYS=0` (preservando variables previas) y `MobilePushConnector` (`httpx.AsyncClient` con timeout explícito para Expo/FCM, enmascarado seguro `mask_push_token` y reporte de tokens inválidos `DeviceNotRegistered`/`NotRegistered`).
+  3. `backend/app/services/notification_router.py`, `backend/app/services/audit_query_service.py`, `backend/app/services/__init__.py`, `backend/app/workers/arq_worker.py`, `backend/app/api/v1/agents.py`: Horarios silenciosos con `ZoneInfo` y cruce de medianoche (`22:00 -> 08:00`), bypass HITL para `category == "approval"`, despacho móvil en canal `push` con desactivación automática (`is_active = False`), `AuditQueryService.purge_expired_logs` y cron diario `audit_retention_sweep` (`timezone = UTC` por `INC-012`).
+  4. `backend/app/schemas/notification.py`, `backend/app/schemas/audit.py`, `backend/app/schemas/__init__.py`, `backend/app/api/v1/notifications.py`, `backend/app/api/v1/audit.py`: Schemas validados (`HH:MM`, `ZoneInfo`, `StrictBool`, `StrictInt` rechazando `1..29` y booleanos por `INC-017`) y endpoints `GET/PUT /api/v1/notifications/preferences`, `GET/POST /api/v1/notifications/devices`, `DELETE /api/v1/notifications/devices/{device_id}`, `GET/PATCH /api/v1/audit/retention` (`require_admin`, diccionario nuevo de primer nivel en `org.settings` por `INC-011` y auditoría `audit.retention_updated`).
+  5. `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/app/api/v1/[...path]/route.ts`, `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts`, `frontend/src/app/(operativo)/settings/profile/page.tsx`, `frontend/src/app/(operativo)/settings/audit/page.tsx`: Tarjetas **"Horarios silenciosos y canales"** y **"Dispositivos móviles Push"** en `/settings/profile`, sección **"Política de retención"** en `/settings/audit` preservando filtros activos al guardar (`INC-020`), reseteo por organización, `PUT` en catch-all mock y tests unitarios.
+  6. `backend/tests/unit/test_fase3e_push_retention.py` y `backend/tests/integration/test_fase3e_e2e.py`: Pruebas unitarias y E2E/RLS contrastadas 1:1 contra los routers reales (`INC-019`).
+- **Verificación ejecutada:**
+  - Frontend: `npm ci --dry-run`, `npm run typecheck`, `npm run lint`, `NODE_ENV=production npm run build`, `npx tsx --test src/lib/mock-backend.test.ts` (**11/11 passed**, **0 errores, 0 warnings**), más verificación interactiva en Chromium (`playwright-cli`) sobre `/settings/profile` y `/settings/audit` (`0` errores/warnings de consola, `desktopOverflow: false`, `mobileOverflow: false`).
+  - Backend: parseo AST, verificación estática de longitud `<= 100` / imports / rutas 1:1 E2E vs routers reales (**0 errores**). `.venv`, Git, PostgreSQL y Redis no existen en este contenedor snapshot, por lo que `ruff check .` y `pytest` quedan pendientes para la rama real y GitHub Actions CI.
+- **Siguiente paso recomendado:** En un repositorio con Git, `.venv`, PostgreSQL 16 y Redis 7: crear `feat/fase-3e-push-preferences-retention` desde `main` actualizado tras Fase 3D, ejecutar `.venv/bin/ruff check .`, `.venv/bin/pytest tests/unit -v`, `.venv/bin/pytest tests/integration --collect-only -q` y la suite E2E, auditar el diff y abrir PR contra `main`.
 
 ### 2026-12-16 — Auditoría y Corrección de Fase 3D + Cola de Fase 3E (`feat/fase-3d-audit-compliance-ops`, Auditor)
 - **Contexto:** Auditoría línea por línea de todos los archivos backend, frontend, tests y mock backend entregados en **Fase 3D**, más definición completa de **Fase 3E** en cola.

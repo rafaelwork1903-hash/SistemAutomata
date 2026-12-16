@@ -34,6 +34,8 @@ RLS_TABLES: tuple[str, ...] = (
     "billing_subscriptions",
     "org_sso_configs",
     "workflow_templates",
+    "mobile_push_devices",
+    "notification_preferences",
 )
 
 APP_ROLE = "sistemautomata_app"

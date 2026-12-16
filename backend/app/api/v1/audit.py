@@ -8,14 +8,19 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
 from app.api.deps import TenantContext, require_admin
+from app.core.config import settings
+from app.db.models import ActorType, Organization
 from app.schemas.audit import (
     AuditActorType,
     AuditExportFormat,
     AuditLogPage,
     AuditLogRead,
+    AuditRetentionRead,
+    AuditRetentionUpdate,
     AuditSummaryRead,
 )
-from app.services.audit_query_service import AuditQueryService
+from app.services.audit_query_service import AuditQueryService, resolve_org_retention_days
+from app.services.audit_service import record_audit
 
 router = APIRouter(prefix="/audit", tags=["audit"])
 
@@ -105,6 +110,50 @@ async def export_audit_logs(
         media_type=media_type,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+@router.get("/retention", response_model=AuditRetentionRead)
+async def get_audit_retention(
+    context: TenantContext = Depends(require_admin),
+) -> AuditRetentionRead:
+    """Return the active organization's audit log retention policy (admin only)."""
+    org = await context.session.get(Organization, context.org_id)
+    if org is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+    days = resolve_org_retention_days(
+        org.settings, default_days=settings.default_audit_retention_days
+    )
+    return AuditRetentionRead(retention_days=days, auto_purge_enabled=days > 0)
+
+
+@router.patch("/retention", response_model=AuditRetentionRead)
+async def update_audit_retention(
+    payload: AuditRetentionUpdate,
+    context: TenantContext = Depends(require_admin),
+) -> AuditRetentionRead:
+    """Update the organization's audit retention policy and record an AuditLog entry."""
+    org = await context.session.get(Organization, context.org_id)
+    if org is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Organization not found")
+
+    days = int(payload.retention_days)
+    base_settings = dict(org.settings or {})
+    base_settings["audit_retention"] = {"retention_days": days}
+    # Assign a fresh top-level dict so SQLAlchemy tracks the JSONB change (INC-011).
+    org.settings = base_settings
+    await context.session.flush()
+
+    await record_audit(
+        context.session,
+        org_id=context.org_id,
+        actor_user_id=context.user_id,
+        actor_type=ActorType.USER.value,
+        action="audit.retention_updated",
+        resource_type="organization",
+        resource_id=str(org.id),
+        data={"retention_days": days, "auto_purge_enabled": days > 0},
+    )
+    return AuditRetentionRead(retention_days=days, auto_purge_enabled=days > 0)
 
 
 __all__ = ["router"]

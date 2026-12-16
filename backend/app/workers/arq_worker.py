@@ -24,8 +24,16 @@ from app.api.v1.dlq import default_processor_factory
 from app.api.v1.events import publish_event
 from app.core.config import settings
 from app.core.observability import metrics_registry
-from app.db.models import Membership, RunStatus, Workflow, WorkflowRun, WorkflowRunStep
-from app.db.session import tenant_session
+from app.db.models import (
+    Membership,
+    Organization,
+    RunStatus,
+    Workflow,
+    WorkflowRun,
+    WorkflowRunStep,
+)
+from app.db.session import SessionLocal, tenant_session
+from app.services.audit_query_service import AuditQueryService, resolve_org_retention_days
 from app.services.digest_service import DigestService
 from app.services.notification_router import NotificationRouter
 from app.services.quota_service import extract_run_tokens
@@ -69,7 +77,7 @@ async def _notifier_for(org_id: str, user_id: str | None = None):
                     user_id=recipient,
                     title=f"Evento de agente: {event}",
                     body=str(payload.get("summary") or payload.get("approval_title") or ""),
-                    category="agent",
+                    category="approval" if event == "approval_requested" else "agent",
                     data={"event": event, **payload},
                     channels=channels,
                 )
@@ -200,6 +208,43 @@ async def digest_sweep(ctx: dict[str, Any]) -> dict[str, int]:
     return await DigestService.run_scheduled_sweep()
 
 
+async def audit_retention_sweep(ctx: dict[str, Any]) -> dict[str, int]:
+    """Daily cron: purge expired audit logs per organization retention policy."""
+    async with SessionLocal() as session:
+        result = await session.execute(
+            select(Organization.id).where(Organization.is_active.is_(True))
+        )
+        org_ids = [row for row in result.scalars()]
+
+    orgs_checked = len(org_ids)
+    orgs_swept = 0
+    purged_logs = 0
+
+    for org_id in org_ids:
+        try:
+            async with tenant_session(str(org_id)) as session:
+                org = await session.get(Organization, org_id)
+                retention_days = resolve_org_retention_days(
+                    org.settings if org else None,
+                    default_days=settings.default_audit_retention_days,
+                )
+                if retention_days <= 0:
+                    continue
+                deleted = await AuditQueryService(session, org_id).purge_expired_logs(
+                    retention_days
+                )
+                orgs_swept += 1
+                purged_logs += deleted
+        except Exception:  # noqa: BLE001 - isolate per-tenant retention failure
+            logger.warning("audit_retention_sweep failed for org=%s", org_id, exc_info=True)
+
+    return {
+        "orgs_checked": orgs_checked,
+        "orgs_swept": orgs_swept,
+        "purged_logs": purged_logs,
+    }
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     logger.info("ARQ worker starting (redis=%s)", settings.redis_url)
 
@@ -218,6 +263,7 @@ class WorkerSettings:
         watchdog_sweep,
         webhook_dlq_sweep,
         digest_sweep,
+        audit_retention_sweep,
     ]
     cron_jobs: ClassVar[list] = [
         cron(watchdog_sweep, minute={0, 10, 20, 30, 40, 50}, run_at_startup=False),
@@ -227,6 +273,7 @@ class WorkerSettings:
             run_at_startup=False,
         ),
         cron(digest_sweep, minute={0}, run_at_startup=False),
+        cron(audit_retention_sweep, hour={3}, minute={15}, run_at_startup=False),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     timezone = UTC
@@ -257,6 +304,7 @@ __all__ = [
     "WorkerSettings",
     "agent_resume",
     "agent_run_execute",
+    "audit_retention_sweep",
     "digest_sweep",
     "enqueue_job",
     "watchdog_sweep",
