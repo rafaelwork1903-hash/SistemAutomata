@@ -6,8 +6,13 @@ import crypto from "node:crypto";
 import type {
   AgentRun,
   Approval,
+  AuditLogEntry,
+  AuditSummary,
   BillingPlanId,
   BillingSummary,
+  DigestChannel,
+  DigestConfig,
+  DigestFrequency,
   Integration,
   LLMProfile,
   MarketplaceCategory,
@@ -34,6 +39,7 @@ import type {
   TokenPair,
   ToolSpec,
   UserRead,
+  WebhookDeliveryItem,
   WindowSuccessRate,
   Workflow,
   WorkflowDefinition,
@@ -41,6 +47,10 @@ import type {
   WorkflowRunStep,
   WorkflowTemplate,
 } from "./types";
+
+interface StoredWebhookDelivery extends WebhookDeliveryItem {
+  org_id: string;
+}
 
 interface StoredUser extends UserRead {
   password: string;
@@ -72,6 +82,8 @@ export interface ApiDispatchRequest {
 export interface ApiDispatchResponse {
   status: number;
   body?: unknown;
+  rawBody?: string;
+  headers?: Record<string, string>;
 }
 
 export type RealtimeListener = (event: { orgId: string; type: string; payload: Record<string, unknown> }) => void;
@@ -103,6 +115,8 @@ export interface MockBackendStore {
   >;
   ssoConfigs: Map<string, SSOConfig>;
   marketplaceTemplates: Map<string, MarketplaceTemplate>;
+  auditLogs: Map<string, AuditLogEntry>;
+  webhookDeliveries: Map<string, StoredWebhookDelivery>;
   pushSubscriptions: Map<string, { id: string; userId: string; endpoint: string }>;
   listeners: Set<RealtimeListener>;
 }
@@ -706,6 +720,113 @@ function seedDemoData(store: MockBackendStore) {
     created_at: ts,
     updated_at: ts,
   });
+
+  const nowMs = Date.now();
+  const auditEntries: AuditLogEntry[] = [
+    {
+      id: "aud-demo-1",
+      org_id: orgId,
+      actor_user_id: userId,
+      actor_type: "user",
+      action: "task.created",
+      resource_type: "task",
+      resource_id: task1Id,
+      ip_address: "127.0.0.1",
+      data: { title: "Conciliar facturas Odoo", priority: "high" },
+      detail: "Tarea OPS-142 creada y autorizada para agente IA",
+      created_at: new Date(nowMs - 3600_000).toISOString(),
+    },
+    {
+      id: "aud-demo-2",
+      org_id: orgId,
+      actor_user_id: null,
+      actor_type: "agent",
+      action: "approval.requested",
+      resource_type: "approval",
+      resource_id: approval1Id,
+      ip_address: null,
+      data: { tool: "odoo.update_record", risk_level: "WRITE_CRITICAL", records: 3 },
+      detail: "Pausa HITL obligatoria antes de escritura en Odoo",
+      created_at: new Date(nowMs - 2400_000).toISOString(),
+    },
+    {
+      id: "aud-demo-3",
+      org_id: orgId,
+      actor_user_id: userId,
+      actor_type: "user",
+      action: "sandbox.executed",
+      resource_type: "sandbox_run",
+      resource_id: sbx1Id,
+      ip_address: "127.0.0.1",
+      data: { image: "python:3.12-slim", exit_code: 0 },
+      detail: "Tests unitarios verificados en contenedor efímero",
+      created_at: new Date(nowMs - 1200_000).toISOString(),
+    },
+    {
+      id: "aud-demo-4",
+      org_id: orgId,
+      actor_user_id: userId,
+      actor_type: "user",
+      action: "marketplace.template_installed",
+      resource_type: "workflow",
+      resource_id: wf1Id,
+      ip_address: "127.0.0.1",
+      data: { template_slug: "conciliacion-odoo-hitl", version: "1.2.0" },
+      detail: "Flujo instalado desde el catálogo interno",
+      created_at: new Date(nowMs - 600_000).toISOString(),
+    },
+  ];
+  for (const entry of auditEntries) {
+    store.auditLogs.set(entry.id, entry);
+  }
+
+  const dlqItems: StoredWebhookDelivery[] = [
+    {
+      id: "dlq-demo-1",
+      org_id: orgId,
+      provider: "github",
+      event_type: "pull_request.opened",
+      endpoint_path: "/api/v1/webhooks/github/acme-ops",
+      status: "dead_letter",
+      attempts: 5,
+      max_attempts: 5,
+      next_retry_at: null,
+      last_error: "Linear API timeout (504 Gateway Timeout) al vincular PR #48",
+      processed_at: null,
+      created_at: new Date(nowMs - 5400_000).toISOString(),
+    },
+    {
+      id: "dlq-demo-2",
+      org_id: orgId,
+      provider: "slack",
+      event_type: "block_actions",
+      endpoint_path: "/api/v1/webhooks/slack/interactions/acme-ops",
+      status: "retrying",
+      attempts: 2,
+      max_attempts: 5,
+      next_retry_at: new Date(nowMs + 120_000).toISOString(),
+      last_error: "Redis lock contention transitoria",
+      processed_at: null,
+      created_at: new Date(nowMs - 1800_000).toISOString(),
+    },
+    {
+      id: "dlq-demo-3",
+      org_id: orgId,
+      provider: "stripe",
+      event_type: "invoice.payment_succeeded",
+      endpoint_path: "/api/v1/webhooks/stripe",
+      status: "succeeded",
+      attempts: 1,
+      max_attempts: 5,
+      next_retry_at: null,
+      last_error: null,
+      processed_at: new Date(nowMs - 900_000).toISOString(),
+      created_at: new Date(nowMs - 950_000).toISOString(),
+    },
+  ];
+  for (const item of dlqItems) {
+    store.webhookDeliveries.set(item.id, item);
+  }
 }
 
 export function createMockBackendStore(): MockBackendStore {
@@ -726,6 +847,8 @@ export function createMockBackendStore(): MockBackendStore {
     billingSubscriptions: new Map(),
     ssoConfigs: new Map(),
     marketplaceTemplates: new Map(),
+    auditLogs: new Map(),
+    webhookDeliveries: new Map(),
     pushSubscriptions: new Map(),
     listeners: new Set(),
   };
@@ -816,6 +939,91 @@ function resolveOrgQuotas(org: OrganizationRead | undefined): QuotaLimits {
     max_sandbox_runs_per_month: pick("max_sandbox_runs_per_month"),
     max_active_workflows: pick("max_active_workflows"),
   };
+}
+
+function recordMockAudit(
+  store: MockBackendStore,
+  params: {
+    orgId: string;
+    actorUserId?: string | null;
+    actorType?: string;
+    action: string;
+    resourceType: string;
+    resourceId?: string | null;
+    ipAddress?: string | null;
+    data?: Record<string, unknown>;
+    detail?: string | null;
+  },
+): AuditLogEntry {
+  const entry: AuditLogEntry = {
+    id: makeId(),
+    org_id: params.orgId,
+    actor_user_id: params.actorUserId ?? null,
+    actor_type: params.actorType ?? (params.actorUserId ? "user" : "system"),
+    action: params.action,
+    resource_type: params.resourceType,
+    resource_id: params.resourceId ?? null,
+    ip_address: params.ipAddress ?? "127.0.0.1",
+    data: params.data ?? {},
+    detail: params.detail ?? null,
+    created_at: nowIso(),
+  };
+  store.auditLogs.set(entry.id, entry);
+  return entry;
+}
+
+const CSV_FORMULA_PREFIXES = new Set(["=", "+", "-", "@", "\t", "\r", "\n"]);
+
+function sanitizeCsvCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  const text =
+    typeof value === "object" ? JSON.stringify(value) : String(value);
+  if (!text) return "";
+  const trimmedLeft = text.replace(/^\s+/, "");
+  if (
+    CSV_FORMULA_PREFIXES.has(text[0]) ||
+    (trimmedLeft.length > 0 && CSV_FORMULA_PREFIXES.has(trimmedLeft[0]))
+  ) {
+    return `'${text}`;
+  }
+  return text;
+}
+
+function csvEscape(value: string): string {
+  if (value.includes(",") || value.includes('"') || value.includes("\n") || value.includes("\r")) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+const VALID_DIGEST_CHANNELS: DigestChannel[] = ["in_app", "email", "slack"];
+
+function normalizeMockDigestConfig(org: OrganizationRead): DigestConfig {
+  const settings = asObj(org.settings);
+  const raw = asObj(settings.digest);
+  const enabled = raw.enabled === true;
+  const freqRaw = typeof raw.frequency === "string" ? raw.frequency.toLowerCase() : "daily";
+  const frequency: DigestFrequency = freqRaw === "weekly" ? "weekly" : "daily";
+  let channels: DigestChannel[];
+  if (Array.isArray(raw.channels)) {
+    const filtered = raw.channels
+      .map((item) => String(item).trim().toLowerCase())
+      .filter((item): item is DigestChannel =>
+        VALID_DIGEST_CHANNELS.includes(item as DigestChannel),
+      );
+    channels = [...new Set(filtered)];
+  } else {
+    channels = [...VALID_DIGEST_CHANNELS];
+  }
+  const lastSent = typeof raw.last_sent_at === "string" && raw.last_sent_at ? raw.last_sent_at : null;
+  return { enabled, frequency, channels, last_sent_at: lastSent };
+}
+
+function getCallerRole(store: MockBackendStore, orgId: string, userId: string): Role {
+  const membership = [...store.memberships.values()].find(
+    (m) => m.org_id === orgId && m.user_id === userId,
+  );
+  return (membership?.role ?? "VIEWER") as Role;
 }
 
 function buildOrgQuotas(store: MockBackendStore, orgId: string): OrgQuotas {
@@ -1148,6 +1356,174 @@ export function dispatchApiRequest(
           org.settings = { ...org.settings, ...(body.settings as Record<string, unknown>) };
         }
         return { status: 200, body: org };
+      }
+    }
+
+    if (seg[1] === "digest") {
+      const role = getCallerRole(store, orgId, session.userId);
+      if (role !== "OWNER" && role !== "ADMIN") {
+        return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+      }
+      const org = store.organizations.get(orgId);
+      if (!org) return { status: 404, body: { detail: "Organización no encontrada." } };
+
+      if (seg[2] === "config" && seg.length === 3) {
+        if (method === "GET") {
+          return { status: 200, body: normalizeMockDigestConfig(org) };
+        }
+        if (method === "PATCH") {
+          if (typeof body.enabled !== "boolean") {
+            return { status: 422, body: { detail: "enabled must be a boolean" } };
+          }
+          const freq = String(body.frequency ?? "daily").trim().toLowerCase();
+          if (freq !== "daily" && freq !== "weekly") {
+            return { status: 422, body: { detail: "frequency must be 'daily' or 'weekly'" } };
+          }
+          if (!Array.isArray(body.channels)) {
+            return { status: 422, body: { detail: "channels must be an array" } };
+          }
+          const channels: DigestChannel[] = [];
+          for (const rawCh of body.channels) {
+            const norm = String(rawCh).trim().toLowerCase();
+            if (!VALID_DIGEST_CHANNELS.includes(norm as DigestChannel)) {
+              return { status: 422, body: { detail: `Unsupported digest channel: ${norm}` } };
+            }
+            if (!channels.includes(norm as DigestChannel)) {
+              channels.push(norm as DigestChannel);
+            }
+          }
+          if (body.enabled && channels.length === 0) {
+            return {
+              status: 422,
+              body: { detail: "At least one notification channel is required when digest is enabled" },
+            };
+          }
+          const currentDigest = asObj(asObj(org.settings).digest);
+          const nextDigest: Record<string, unknown> = {
+            ...currentDigest,
+            enabled: body.enabled,
+            frequency: freq,
+            channels,
+          };
+          org.settings = { ...asObj(org.settings), digest: nextDigest };
+          recordMockAudit(store, {
+            orgId,
+            actorUserId: session.userId,
+            actorType: "user",
+            action: "digest.config_updated",
+            resourceType: "organization",
+            resourceId: org.id,
+            data: { enabled: body.enabled, frequency: freq, channels },
+          });
+          return { status: 200, body: normalizeMockDigestConfig(org) };
+        }
+      }
+
+      if (seg[2] === "send" && seg.length === 3 && method === "POST") {
+        const rawHours = req.query.get("window_hours");
+        const hours = rawHours === null ? 24 : Number(rawHours);
+        if (!Number.isInteger(hours) || hours < 1 || hours > 168) {
+          return { status: 422, body: { detail: "window_hours must be between 1 and 168" } };
+        }
+        const queryChannels = req.query.getAll("channels");
+        const cfg = normalizeMockDigestConfig(org);
+        const selectedChannels =
+          queryChannels.length > 0
+            ? queryChannels
+            : cfg.channels.length > 0
+              ? cfg.channels
+              : [...VALID_DIGEST_CHANNELS];
+
+        const now = nowIso();
+        const cutoffIso = new Date(Date.now() - hours * 3600_000).toISOString();
+        const metrics = {
+          tasks_created: [...store.tasks.values()].filter(
+            (t) => t.org_id === orgId && t.created_at >= cutoffIso,
+          ).length,
+          tasks_completed: [...store.tasks.values()].filter(
+            (t) => t.org_id === orgId && t.status === "done" && (t.completed_at ?? "") >= cutoffIso,
+          ).length,
+          tasks_blocked: [...store.tasks.values()].filter(
+            (t) => t.org_id === orgId && t.status === "blocked" && t.updated_at >= cutoffIso,
+          ).length,
+          agent_runs_succeeded: [...store.agentRuns.values()].filter(
+            (r) => r.org_id === orgId && r.status === "succeeded",
+          ).length,
+          agent_runs_failed: [...store.agentRuns.values()].filter(
+            (r) => r.org_id === orgId && r.status === "failed",
+          ).length,
+          approvals_pending: [...store.approvals.values()].filter(
+            (a) => a.org_id === orgId && a.status === "pending",
+          ).length,
+          webhook_dead_letters: [...store.webhookDeliveries.values()].filter(
+            (d) => d.org_id === orgId && d.status === "dead_letter",
+          ).length,
+        };
+        const summaryText =
+          `Digest de ${org.name} — últimas ${hours} horas: ${metrics.tasks_created} tareas creadas, ` +
+          `${metrics.tasks_completed} completadas y ${metrics.tasks_blocked} bloqueadas; ` +
+          `${metrics.approvals_pending} aprobaciones pendientes; ` +
+          `${metrics.webhook_dead_letters} webhooks en dead-letter.`;
+
+        const recipients = [...store.memberships.values()]
+          .filter((m) => m.org_id === orgId && (m.role === "OWNER" || m.role === "ADMIN"))
+          .map((m) => m.user_id);
+
+        if (selectedChannels.includes("in_app")) {
+          for (const uid of recipients) {
+            const nid = makeId();
+            store.notifications.set(nid, {
+              id: nid,
+              org_id: orgId,
+              user_id: uid,
+              channel: "in_app",
+              category: "digest",
+              title: `Digest operativo — ${org.name}`,
+              body: summaryText,
+              data: { org_id: orgId, metrics, window_hours: hours },
+              source_task_id: null,
+              delivery_status: "delivered",
+              sent_at: now,
+              read_at: null,
+              created_at: now,
+            });
+          }
+        }
+
+        const currentDigest = asObj(asObj(org.settings).digest);
+        org.settings = {
+          ...asObj(org.settings),
+          digest: { ...currentDigest, last_sent_at: now },
+        };
+        recordMockAudit(store, {
+          orgId,
+          actorUserId: session.userId,
+          actorType: "user",
+          action: "digest.sent",
+          resourceType: "organization",
+          resourceId: org.id,
+          data: { window_hours: hours, channels: selectedChannels, recipients: recipients.length, metrics },
+        });
+        return {
+          status: 202,
+          body: {
+            digest: {
+              org_id: orgId,
+              org_name: org.name,
+              window_hours: hours,
+              window_start: cutoffIso,
+              generated_at: now,
+              metrics,
+              summary: summaryText,
+              llm: null,
+            },
+            recipients: recipients.length,
+            dispatched: recipients.map((uid) => ({
+              user_id: uid,
+              channels: selectedChannels.map((ch) => ({ channel: ch, ok: true })),
+            })),
+          },
+        };
       }
     }
 
@@ -2025,6 +2401,10 @@ export function dispatchApiRequest(
         (a) => a.org_id === orgId && a.status === "pending",
       ).length;
 
+      const dlqDeadLetters = [...store.webhookDeliveries.values()].filter(
+        (d) => d.org_id === orgId && d.status === "dead_letter",
+      ).length;
+
       const summary: ObservabilitySummary = {
         org_id: orgId,
         window_days: 7,
@@ -2032,7 +2412,7 @@ export function dispatchApiRequest(
         agent_runs_7d: summarizeRate(agentStatuses, ["failed"]),
         workflow_runs_7d: summarizeRate(workflowStatuses, ["failed"]),
         sandbox_runs_7d: summarizeRate(sandboxStatuses, ["failed", "timed_out"]),
-        webhook_dlq_dead_letters: 0,
+        webhook_dlq_dead_letters: dlqDeadLetters,
         approvals_pending: approvalsPending,
         http_metrics: {
           total_requests: 128,
@@ -2596,6 +2976,265 @@ export function dispatchApiRequest(
         };
       }
     }
+  }
+
+  // ---------------- AUDIT & COMPLIANCE (FASE 3D) ----------------
+  if (resource === "audit") {
+    const role = getCallerRole(store, orgId, session.userId);
+    if (role !== "OWNER" && role !== "ADMIN") {
+      return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+    }
+
+    const filterAudit = (): AuditLogEntry[] => {
+      const action = req.query.get("action")?.trim() ?? "";
+      const resourceType = req.query.get("resource_type")?.trim() ?? "";
+      const actorType = req.query.get("actor_type")?.trim() ?? "";
+      const actorUserId = req.query.get("actor_user_id")?.trim() ?? "";
+      const search = req.query.get("search")?.trim().toLowerCase() ?? "";
+      const dateFrom = req.query.get("date_from")?.trim() ?? "";
+      const dateTo = req.query.get("date_to")?.trim() ?? "";
+
+      const dateFromMs = dateFrom ? Date.parse(dateFrom) : Number.NaN;
+      const dateToMs = dateTo ? Date.parse(dateTo) : Number.NaN;
+
+      return [...store.auditLogs.values()]
+        .filter((entry) => {
+          if (entry.org_id !== orgId) return false;
+          if (action && entry.action !== action) return false;
+          if (resourceType && entry.resource_type !== resourceType) return false;
+          if (actorType && entry.actor_type !== actorType) return false;
+          if (actorUserId && entry.actor_user_id !== actorUserId) return false;
+          const entryMs = Date.parse(entry.created_at);
+          if (dateFrom && (Number.isNaN(dateFromMs) ? entry.created_at < dateFrom : entryMs < dateFromMs)) {
+            return false;
+          }
+          if (dateTo && (Number.isNaN(dateToMs) ? entry.created_at > dateTo : entryMs > dateToMs)) {
+            return false;
+          }
+          if (search) {
+            const hay = `${entry.action} ${entry.resource_type} ${entry.resource_id ?? ""} ${entry.detail ?? ""} ${JSON.stringify(entry.data ?? {})}`.toLowerCase();
+            if (!hay.includes(search)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+    };
+
+    if (seg[1] === "logs" && seg.length === 2 && method === "GET") {
+      const limit = Math.min(200, Math.max(1, Number(req.query.get("limit") ?? "50") || 50));
+      const offset = Math.max(0, Number(req.query.get("offset") ?? "0") || 0);
+      const matched = filterAudit();
+      return {
+        status: 200,
+        body: {
+          items: matched.slice(offset, offset + limit).map((item) => structuredClone(item)),
+          total: matched.length,
+          limit,
+          offset,
+        },
+      };
+    }
+
+    if (seg[1] === "summary" && seg.length === 2 && method === "GET") {
+      const rawHours = req.query.get("hours");
+      const hours = rawHours === null ? 24 : Number(rawHours);
+      if (!Number.isInteger(hours) || hours < 1 || hours > 720) {
+        return { status: 422, body: { detail: "hours must be between 1 and 720" } };
+      }
+      const sinceIso = new Date(Date.now() - hours * 3600_000).toISOString();
+      const rows = [...store.auditLogs.values()].filter(
+        (entry) => entry.org_id === orgId && entry.created_at >= sinceIso,
+      );
+      const byAction: Record<string, number> = {};
+      const byResourceType: Record<string, number> = {};
+      const byActorType: Record<string, number> = {};
+      for (const row of rows) {
+        byAction[row.action] = (byAction[row.action] ?? 0) + 1;
+        byResourceType[row.resource_type] = (byResourceType[row.resource_type] ?? 0) + 1;
+        byActorType[row.actor_type] = (byActorType[row.actor_type] ?? 0) + 1;
+      }
+      const summary: AuditSummary = {
+        window_hours: hours,
+        since: sinceIso,
+        total_events: rows.length,
+        by_action: byAction,
+        by_resource_type: byResourceType,
+        by_actor_type: byActorType,
+      };
+      return { status: 200, body: summary };
+    }
+
+    if (seg[1] === "export" && seg.length === 2 && method === "GET") {
+      const fmt = (req.query.get("fmt") ?? "csv").trim().toLowerCase();
+      if (fmt !== "csv" && fmt !== "json") {
+        return { status: 422, body: { detail: "fmt must be 'csv' or 'json'" } };
+      }
+      const rawMaxRows = req.query.get("max_rows");
+      const parsedMaxRows = rawMaxRows === null ? 5000 : Number(rawMaxRows);
+      if (!Number.isInteger(parsedMaxRows) || parsedMaxRows < 1 || parsedMaxRows > 5000) {
+        return { status: 422, body: { detail: "max_rows must be between 1 and 5000" } };
+      }
+      const rows = filterAudit().slice(0, parsedMaxRows);
+
+      recordMockAudit(store, {
+        orgId,
+        actorUserId: session.userId,
+        actorType: "user",
+        action: "audit.exported",
+        resourceType: "audit_log",
+        data: { format: fmt, row_count: rows.length },
+      });
+
+      if (fmt === "csv") {
+        const header = [
+          "id",
+          "created_at",
+          "actor_type",
+          "actor_user_id",
+          "action",
+          "resource_type",
+          "resource_id",
+          "ip_address",
+          "detail",
+          "data",
+        ];
+        const lines = [
+          header.join(","),
+          ...rows.map((r) =>
+            [
+              r.id,
+              r.created_at,
+              r.actor_type,
+              r.actor_user_id,
+              r.action,
+              r.resource_type,
+              r.resource_id,
+              r.ip_address,
+              r.detail,
+              r.data,
+            ]
+              .map((cell) => csvEscape(sanitizeCsvCell(cell)))
+              .join(","),
+          ),
+        ];
+        const csvContent = `${lines.join("\n")}\n`;
+        return {
+          status: 200,
+          rawBody: csvContent,
+          body: csvContent,
+          headers: {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": `attachment; filename="audit-logs-${orgId}.csv"`,
+          },
+        };
+      }
+
+      const jsonRows = rows.map((item) => structuredClone(item));
+      return {
+        status: 200,
+        rawBody: JSON.stringify(jsonRows, null, 2),
+        body: jsonRows,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="audit-logs-${orgId}.json"`,
+        },
+      };
+    }
+
+    return { status: 404, body: { detail: "Ruta de auditoría no encontrada." } };
+  }
+
+  // ---------------- WEBHOOKS DLQ (FASE 3D) ----------------
+  if (resource === "webhooks" && seg[1] === "dlq") {
+    const role = getCallerRole(store, orgId, session.userId);
+    if (role !== "OWNER" && role !== "ADMIN") {
+      return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+    }
+
+    if (seg.length === 2 && method === "GET") {
+      const statusFilter = req.query.get("status")?.trim() ?? "";
+      const providerFilter = req.query.get("provider")?.trim() ?? "";
+      const offset = Math.max(0, Number(req.query.get("offset") ?? "0") || 0);
+      const limit = Math.min(200, Math.max(1, Number(req.query.get("limit") ?? "50") || 50));
+
+      const matched = [...store.webhookDeliveries.values()]
+        .filter((d) => {
+          if (d.org_id !== orgId) return false;
+          if (statusFilter && d.status !== statusFilter) return false;
+          if (providerFilter && d.provider !== providerFilter) return false;
+          return true;
+        })
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+      return {
+        status: 200,
+        body: {
+          items: matched.slice(offset, offset + limit).map(({ org_id: _org, ...rest }) => rest),
+          total: matched.length,
+          offset,
+          limit,
+        },
+      };
+    }
+
+    const deliveryId = seg[2];
+    const delivery = deliveryId ? store.webhookDeliveries.get(deliveryId) : undefined;
+    if (!delivery || delivery.org_id !== orgId) {
+      return { status: 404, body: { detail: `Delivery ${deliveryId ?? ""} not found` } };
+    }
+
+    if (seg.length === 4 && seg[3] === "retry" && method === "POST") {
+      const ts = nowIso();
+      delivery.status = "succeeded";
+      delivery.processed_at = ts;
+      delivery.next_retry_at = null;
+      delivery.last_error = null;
+      recordMockAudit(store, {
+        orgId,
+        actorUserId: session.userId,
+        actorType: "user",
+        action: "webhook.dlq.retried",
+        resourceType: "webhook_delivery",
+        resourceId: delivery.id,
+        data: {
+          provider: delivery.provider,
+          event_type: delivery.event_type,
+          attempts: delivery.attempts,
+          status: delivery.status,
+        },
+      });
+      return {
+        status: 202,
+        body: {
+          id: delivery.id,
+          status: delivery.status,
+          attempts: delivery.attempts,
+          next_retry_at: delivery.next_retry_at,
+          processed_at: delivery.processed_at,
+          last_error: delivery.last_error,
+        },
+      };
+    }
+
+    if (seg.length === 3 && method === "DELETE") {
+      recordMockAudit(store, {
+        orgId,
+        actorUserId: session.userId,
+        actorType: "user",
+        action: "webhook.dlq.discarded",
+        resourceType: "webhook_delivery",
+        resourceId: delivery.id,
+        data: {
+          provider: delivery.provider,
+          event_type: delivery.event_type,
+          status: delivery.status,
+        },
+      });
+      store.webhookDeliveries.delete(delivery.id);
+      return { status: 204 };
+    }
+
+    return { status: 404, body: { detail: "Ruta de DLQ no encontrada." } };
   }
 
   return { status: 404, body: { detail: `Endpoint /api/v1/${seg.join("/")} no encontrado.` } };

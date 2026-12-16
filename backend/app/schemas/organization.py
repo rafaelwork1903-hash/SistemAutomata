@@ -3,11 +3,47 @@
 import uuid
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from app.core.rbac import ROLE_NAMES
 from app.db.models import PLAN_NAMES, Membership, Organization
 from app.schemas.auth import MembershipRead
+
+DigestFrequency = Literal["daily", "weekly"]
+DigestChannel = Literal["in_app", "email", "slack"]
+DEFAULT_DIGEST_CHANNELS: tuple[DigestChannel, ...] = ("in_app", "email", "slack")
+
+
+class DigestConfigRead(BaseModel):
+    """Normalized organization scheduled-digest configuration."""
+
+    enabled: bool = False
+    frequency: DigestFrequency = "daily"
+    channels: list[DigestChannel] = Field(
+        default_factory=lambda: list(DEFAULT_DIGEST_CHANNELS)
+    )
+    last_sent_at: str | None = None
+
+
+class DigestConfigUpdate(BaseModel):
+    """Validated payload to update organization scheduled-digest settings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool
+    frequency: DigestFrequency = "daily"
+    channels: list[DigestChannel] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_enabled_channels(self) -> "DigestConfigUpdate":
+        self.channels = list(dict.fromkeys(self.channels))
+        if self.enabled and not self.channels:
+            raise ValueError(
+                "At least one notification channel is required when digest is enabled"
+            )
+        return self
 
 
 class OrganizationCreate(BaseModel):
@@ -72,8 +108,13 @@ class MembershipDetailed(MembershipRead):
 
 
 __all__ = [
+    "DEFAULT_DIGEST_CHANNELS",
     "PLAN_NAMES",
     "ROLE_NAMES",
+    "DigestChannel",
+    "DigestConfigRead",
+    "DigestConfigUpdate",
+    "DigestFrequency",
     "MemberInvite",
     "MembershipDetailed",
     "MembershipUpdate",

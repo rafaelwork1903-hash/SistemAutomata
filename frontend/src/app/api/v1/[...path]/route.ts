@@ -117,7 +117,16 @@ async function handleRequest(
   if (result.status === 204) {
     return new Response(null, { status: 204 });
   }
-  return NextResponse.json(result.body ?? null, { status: result.status });
+  if (typeof result.rawBody === "string") {
+    return new Response(result.rawBody, {
+      status: result.status,
+      headers: result.headers ?? { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+  return NextResponse.json(result.body ?? null, {
+    status: result.status,
+    ...(result.headers ? { headers: result.headers } : {}),
+  });
 }
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {

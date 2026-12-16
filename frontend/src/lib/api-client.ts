@@ -7,9 +7,16 @@ import type {
   AgentRunList,
   Approval,
   ApprovalList,
+  AuditExportFormat,
+  AuditLogPage,
+  AuditLogQueryParams,
+  AuditSummary,
   BillingCheckoutResponse,
   BillingPortalResponse,
   BillingSummary,
+  DigestConfig,
+  DigestConfigUpdatePayload,
+  DigestSendResult,
   Integration,
   LLMProfile,
   MarketplaceExportBundle,
@@ -38,6 +45,8 @@ import type {
   TokenPair,
   ToolSpec,
   UserRead,
+  WebhookDeliveryPage,
+  WebhookRetryResult,
   Workflow,
   WorkflowRun,
   WorkflowTemplate,
@@ -136,6 +145,66 @@ async function request<T>(
 
   if (res.status === 204) return undefined as T;
   return res.json();
+}
+
+function buildAuditQueryParams(params?: AuditLogQueryParams): URLSearchParams {
+  const qs = new URLSearchParams();
+  if (!params) return qs;
+  if (params.action) qs.set("action", params.action);
+  if (params.resource_type) qs.set("resource_type", params.resource_type);
+  if (params.actor_type) qs.set("actor_type", params.actor_type);
+  if (params.actor_user_id) qs.set("actor_user_id", params.actor_user_id);
+  if (params.search) qs.set("search", params.search);
+  if (params.date_from) qs.set("date_from", params.date_from);
+  if (params.date_to) qs.set("date_to", params.date_to);
+  if (typeof params.limit === "number") qs.set("limit", String(params.limit));
+  if (typeof params.offset === "number") qs.set("offset", String(params.offset));
+  return qs;
+}
+
+async function requestBlob(
+  input: string,
+  retries = 1,
+): Promise<{ blob: Blob; filename: string }> {
+  const url = input.startsWith("http") ? input : `${API_BASE}${input}`;
+  const headers: Record<string, string> = {};
+  if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
+
+  const res = await fetch(url, { method: "GET", headers });
+
+  if (res.status === 401 && accessToken && retries > 0) {
+    const rotated = await refreshAccessToken();
+    if (rotated) {
+      return requestBlob(input, retries - 1);
+    }
+    clearTokens();
+    throw new ApiError(401, "Sesión expirada. Inicia sesión de nuevo.");
+  }
+
+  if (!res.ok) {
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      body = await res.text();
+    }
+    const detail =
+      body && typeof body === "object" && "detail" in body
+        ? (body as { detail?: unknown }).detail
+        : res.statusText;
+    const message =
+      typeof detail === "string"
+        ? detail
+        : detail != null
+          ? JSON.stringify(detail)
+          : res.statusText;
+    throw new ApiError(res.status, message, body);
+  }
+
+  const disposition = res.headers.get("content-disposition") ?? "";
+  const match = /filename="?([^";]+)"?/i.exec(disposition);
+  const filename = match?.[1] ?? "audit-logs";
+  return { blob: await res.blob(), filename };
 }
 
 export const api = {
@@ -448,6 +517,69 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+
+  // ---------- Audit & Compliance (Fase 3D) ----------
+  listAuditLogs: (params?: AuditLogQueryParams) => {
+    const qs = buildAuditQueryParams(params).toString();
+    return request<AuditLogPage>(`/api/v1/audit/logs${qs ? `?${qs}` : ""}`);
+  },
+  getAuditSummary: (hours = 24) =>
+    request<AuditSummary>(`/api/v1/audit/summary?hours=${encodeURIComponent(String(hours))}`),
+  exportAuditLogs: (fmt: AuditExportFormat, params?: AuditLogQueryParams) => {
+    const qs = buildAuditQueryParams({
+      action: params?.action,
+      resource_type: params?.resource_type,
+      actor_type: params?.actor_type,
+      actor_user_id: params?.actor_user_id,
+      search: params?.search,
+      date_from: params?.date_from,
+      date_to: params?.date_to,
+    });
+    qs.set("fmt", fmt);
+    return requestBlob(`/api/v1/audit/export?${qs.toString()}`);
+  },
+
+  // ---------- Webhooks DLQ & Scheduled Digests (Fase 3D) ----------
+  listDlqDeliveries: (params?: {
+    status?: string;
+    provider?: string;
+    offset?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.provider) qs.set("provider", params.provider);
+    if (typeof params?.offset === "number") qs.set("offset", String(params.offset));
+    if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<WebhookDeliveryPage>(`/api/v1/webhooks/dlq${suffix}`);
+  },
+  retryDlqDelivery: (deliveryId: string) =>
+    request<WebhookRetryResult>(
+      `/api/v1/webhooks/dlq/${encodeURIComponent(deliveryId)}/retry`,
+      { method: "POST" },
+    ),
+  discardDlqDelivery: (deliveryId: string) =>
+    request<void>(`/api/v1/webhooks/dlq/${encodeURIComponent(deliveryId)}`, {
+      method: "DELETE",
+    }),
+  getDigestConfig: () => request<DigestConfig>("/api/v1/orgs/digest/config"),
+  updateDigestConfig: (body: DigestConfigUpdatePayload) =>
+    request<DigestConfig>("/api/v1/orgs/digest/config", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  sendOrgDigest: (params?: { window_hours?: number; channels?: string[] }) => {
+    const qs = new URLSearchParams();
+    if (typeof params?.window_hours === "number") {
+      qs.set("window_hours", String(params.window_hours));
+    }
+    params?.channels?.forEach((ch) => qs.append("channels", ch));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<DigestSendResult>(`/api/v1/orgs/digest/send${suffix}`, {
+      method: "POST",
+    });
+  },
 };
 
 export { API_BASE };

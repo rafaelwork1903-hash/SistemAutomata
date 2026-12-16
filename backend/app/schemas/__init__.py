@@ -5,6 +5,13 @@ from pydantic import BaseModel
 
 from app.schemas.agent import AgentRunCreate, AgentRunList, AgentRunRead, AgentRunStepRead
 from app.schemas.approval import ApprovalCreate, ApprovalDecision, ApprovalList, ApprovalRead
+from app.schemas.audit import (
+    AuditActorType,
+    AuditExportFormat,
+    AuditLogPage,
+    AuditLogRead,
+    AuditSummaryRead,
+)
 from app.schemas.auth import (
     AuthContext,
     LoginRequest,
@@ -61,6 +68,8 @@ from app.schemas.observability import (
     WindowSuccessRate,
 )
 from app.schemas.organization import (
+    DigestConfigRead,
+    DigestConfigUpdate,
     MemberInvite,
     MembershipDetailed,
     MembershipUpdate,
@@ -103,11 +112,18 @@ __all__ = [
     "ApprovalDecision",
     "ApprovalList",
     "ApprovalRead",
+    "AuditActorType",
+    "AuditExportFormat",
+    "AuditLogPage",
+    "AuditLogRead",
+    "AuditSummaryRead",
     "AuthContext",
     "BillingCheckoutRequest",
     "BillingCheckoutResponse",
     "BillingPortalResponse",
     "BillingSummaryRead",
+    "DigestConfigRead",
+    "DigestConfigUpdate",
     "HttpMetricsSummary",
     "IntegrationCreate",
     "IntegrationRead",

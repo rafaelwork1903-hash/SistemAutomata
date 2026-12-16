@@ -444,4 +444,169 @@ test("marketplace catalog supports publish-from-workflow, secret/cycle rejection
   );
 });
 
+test("audit explorer filters, sanitizes CSV formula cells, records audit.exported, and enforces admin RBAC", () => {
+  const store = createMockBackendStore();
+  const loginRes = call(store, "POST", "auth/login", {
+    body: { email: "admin@sistemautomata.com", password: "password123" },
+  });
+  const token = (loginRes.body as TokenPair).access_token;
+
+  // Inject an audit entry with spreadsheet formula payloads to verify CSV neutralization
+  const demoOrgId = [...store.organizations.values()][0].id;
+  store.auditLogs.set("aud-formula-test", {
+    id: "aud-formula-test",
+    org_id: demoOrgId,
+    actor_user_id: null,
+    actor_type: "webhook",
+    action: "webhook.received",
+    resource_type: "webhook_delivery",
+    resource_id: "=CMD|' /C calc'!A0",
+    ip_address: "10.0.0.1",
+    data: { note: "+1-SUM(A1)" },
+    detail: "@SUM(1+1)",
+    created_at: new Date().toISOString(),
+  });
+
+  // Summary endpoint
+  const summaryRes = call(store, "GET", "audit/summary", { token, query: "hours=24" });
+  assert.equal(summaryRes.status, 200);
+  const summary = summaryRes.body as {
+    total_events: number;
+    by_actor_type: Record<string, number>;
+  };
+  assert.ok(summary.total_events >= 5);
+  assert.equal(summary.by_actor_type.webhook, 1);
+
+  // Filter by actor_type + search
+  const filteredRes = call(store, "GET", "audit/logs", {
+    token,
+    query: "actor_type=webhook&search=CMD",
+  });
+  assert.equal(filteredRes.status, 200);
+  const filtered = filteredRes.body as { total: number; items: { id: string }[] };
+  assert.equal(filtered.total, 1);
+  assert.equal(filtered.items[0].id, "aud-formula-test");
+
+  // CSV export sanitizes leading = / + / - / @ and records audit.exported
+  const csvRes = call(store, "GET", "audit/export", {
+    token,
+    query: "fmt=csv&actor_type=webhook",
+  });
+  assert.equal(csvRes.status, 200);
+  assert.ok(csvRes.headers?.["Content-Disposition"]?.includes(`audit-logs-${demoOrgId}.csv`));
+  const csvText = String(csvRes.rawBody ?? csvRes.body);
+  assert.ok(csvText.includes("'=CMD|"));
+  assert.ok(csvText.includes("'@SUM(1+1)"));
+
+  const exportedLogRes = call(store, "GET", "audit/logs", {
+    token,
+    query: "action=audit.exported",
+  });
+  assert.equal(exportedLogRes.status, 200);
+  assert.equal((exportedLogRes.body as { total: number }).total, 1);
+
+  // Non-admin (MEMBER) receives 403 on audit, DLQ, and digest endpoints
+  const inviteRes = call(store, "POST", "orgs/members", {
+    token,
+    body: { email: "member3d@sistemautomata.com", role: "MEMBER" },
+  });
+  assert.equal(inviteRes.status, 201);
+  const memberLogin = call(store, "POST", "auth/login", {
+    body: { email: "member3d@sistemautomata.com", password: "password123" },
+  });
+  const memberToken = (memberLogin.body as TokenPair).access_token;
+
+  assert.equal(call(store, "GET", "audit/logs", { token: memberToken }).status, 403);
+  assert.equal(call(store, "GET", "audit/export?fmt=json", { token: memberToken }).status, 403);
+  assert.equal(call(store, "GET", "webhooks/dlq", { token: memberToken }).status, 403);
+  assert.equal(call(store, "GET", "orgs/digest/config", { token: memberToken }).status, 403);
+});
+
+test("digest config validates channels on enable, preserves last_sent_at, and DLQ console retries & discards", () => {
+  const store = createMockBackendStore();
+  const loginRes = call(store, "POST", "auth/login", {
+    body: { email: "admin@sistemautomata.com", password: "password123" },
+  });
+  const token = (loginRes.body as TokenPair).access_token;
+
+  // Reject enabled=true with empty channels (422)
+  const invalidDigest = call(store, "PATCH", "orgs/digest/config", {
+    token,
+    body: { enabled: true, frequency: "daily", channels: [] },
+  });
+  assert.equal(invalidDigest.status, 422);
+
+  // Valid update + send manual digest + update again preserving last_sent_at
+  const saveDigest = call(store, "PATCH", "orgs/digest/config", {
+    token,
+    body: { enabled: true, frequency: "weekly", channels: ["in_app", "slack"] },
+  });
+  assert.equal(saveDigest.status, 200);
+  assert.equal((saveDigest.body as { enabled: boolean }).enabled, true);
+
+  const sendDigest = call(store, "POST", "orgs/digest/send", {
+    token,
+    query: "window_hours=24",
+  });
+  assert.equal(sendDigest.status, 202);
+
+  const getAfterSend = call(store, "GET", "orgs/digest/config", { token });
+  assert.equal(getAfterSend.status, 200);
+  const lastSent = (getAfterSend.body as { last_sent_at: string | null }).last_sent_at;
+  assert.ok(lastSent);
+
+  const updateAgain = call(store, "PATCH", "orgs/digest/config", {
+    token,
+    body: { enabled: false, frequency: "daily", channels: [] },
+  });
+  assert.equal(updateAgain.status, 200);
+  assert.equal((updateAgain.body as { last_sent_at: string | null }).last_sent_at, lastSent);
+
+  // DLQ list, filter, retry, discard
+  const dlqDead = call(store, "GET", "webhooks/dlq", {
+    token,
+    query: "status=dead_letter&provider=github",
+  });
+  assert.equal(dlqDead.status, 200);
+  assert.equal((dlqDead.body as { total: number }).total, 1);
+
+  const retryRes = call(store, "POST", "webhooks/dlq/dlq-demo-1/retry", { token });
+  assert.equal(retryRes.status, 202);
+  assert.equal((retryRes.body as { status: string }).status, "succeeded");
+
+  const discardRes = call(store, "DELETE", "webhooks/dlq/dlq-demo-2", { token });
+  assert.equal(discardRes.status, 204);
+
+  // Zero / out-of-range query parameters must fail with 422 rather than silently defaulting
+  assert.equal(call(store, "GET", "audit/summary", { token, query: "hours=0" }).status, 422);
+  assert.equal(call(store, "GET", "audit/export", { token, query: "fmt=csv&max_rows=0" }).status, 422);
+  assert.equal(call(store, "POST", "orgs/digest/send", { token, query: "window_hours=0" }).status, 422);
+
+  // Newline formula injection + timezone-offset date filtering (+00:00 vs Z)
+  const demoOrgId = [...store.organizations.values()][0].id;
+  store.auditLogs.set("aud-nl-test", {
+    id: "aud-nl-test",
+    org_id: demoOrgId,
+    actor_user_id: null,
+    actor_type: "webhook",
+    action: "webhook.nl",
+    resource_type: "webhook_delivery",
+    resource_id: "\n=CMD",
+    ip_address: null,
+    data: {},
+    detail: "payload newline",
+    created_at: "2026-12-16T06:00:00.000Z",
+  });
+  const tzFiltered = call(store, "GET", "audit/logs", {
+    token,
+    query: `action=webhook.nl&date_from=${encodeURIComponent("2026-12-16T06:00:00+00:00")}&date_to=${encodeURIComponent("2026-12-16T06:00:00+00:00")}`,
+  });
+  assert.equal(tzFiltered.status, 200);
+  assert.equal((tzFiltered.body as { total: number }).total, 1);
+
+  const nlCsv = call(store, "GET", "audit/export", { token, query: "fmt=csv&action=webhook.nl" });
+  assert.equal(nlCsv.status, 200);
+  assert.ok(String(nlCsv.rawBody ?? nlCsv.body).includes("'\n=CMD"));
+});
+
 

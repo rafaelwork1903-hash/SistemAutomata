@@ -7,9 +7,11 @@ from sqlalchemy import select
 
 from app.api.deps import TenantContext, get_tenant_context, require_admin, require_member
 from app.core.rbac import ROLE_NAMES, Role
-from app.db.models import PLAN_NAMES, Membership, Organization, User
+from app.db.models import PLAN_NAMES, ActorType, Membership, Organization, User
 from app.db.session import set_rls_user
 from app.schemas import (
+    DigestConfigRead,
+    DigestConfigUpdate,
     MemberInvite,
     MembershipDetailed,
     MembershipUpdate,
@@ -17,9 +19,35 @@ from app.schemas import (
     OrganizationRead,
     OrganizationUpdate,
 )
+from app.schemas.organization import DEFAULT_DIGEST_CHANNELS
+from app.services.audit_service import record_audit
 from app.services.digest_service import DigestService
 
 router = APIRouter(prefix="/orgs", tags=["organizations"])
+
+
+def _normalize_digest_config(org: Organization) -> DigestConfigRead:
+    org_settings = org.settings if isinstance(org.settings, dict) else {}
+    raw = org_settings.get("digest") if isinstance(org_settings.get("digest"), dict) else {}
+    enabled = raw.get("enabled") is True
+    raw_frequency = str(raw.get("frequency") or "daily").lower()
+    frequency = raw_frequency if raw_frequency in ("daily", "weekly") else "daily"
+    raw_channels = raw.get("channels")
+    if isinstance(raw_channels, list):
+        channels = [
+            ch
+            for ch in dict.fromkeys(str(item).strip().lower() for item in raw_channels)
+            if ch in ("in_app", "email", "slack")
+        ]
+    else:
+        channels = list(DEFAULT_DIGEST_CHANNELS)
+    last_sent = raw.get("last_sent_at")
+    return DigestConfigRead(
+        enabled=enabled,
+        frequency=frequency,  # type: ignore[arg-type]
+        channels=channels,  # type: ignore[arg-type]
+        last_sent_at=str(last_sent) if last_sent else None,
+    )
 
 
 async def _current_org(context: TenantContext) -> Organization:
@@ -71,6 +99,48 @@ async def update_organization(
         if value is not None:
             setattr(org, field, value)
     return OrganizationRead.model_validate(org)
+
+
+@router.get("/digest/config", response_model=DigestConfigRead)
+async def get_digest_config(
+    context: TenantContext = Depends(require_admin),
+) -> DigestConfigRead:
+    """Return normalized scheduled-digest settings for the current organization."""
+    org = await _current_org(context)
+    return _normalize_digest_config(org)
+
+
+@router.patch("/digest/config", response_model=DigestConfigRead)
+async def update_digest_config(
+    payload: DigestConfigUpdate,
+    context: TenantContext = Depends(require_admin),
+) -> DigestConfigRead:
+    """Update scheduled-digest settings (new top-level JSONB dict) and record AuditLog."""
+    org = await _current_org(context)
+    base_settings = dict(org.settings) if isinstance(org.settings, dict) else {}
+    prev_digest = base_settings.get("digest")
+    new_digest = dict(prev_digest) if isinstance(prev_digest, dict) else {}
+    new_digest["enabled"] = payload.enabled
+    new_digest["frequency"] = payload.frequency
+    new_digest["channels"] = list(payload.channels)
+    # Reassign top-level dict so SQLAlchemy JSONB dirty tracking persists reliably (INC-011).
+    org.settings = {**base_settings, "digest": new_digest}
+    await record_audit(
+        context.session,
+        org_id=context.org_id,
+        actor_user_id=context.user_id,
+        actor_type=ActorType.USER.value,
+        action="digest.config_updated",
+        resource_type="organization",
+        resource_id=org.id,
+        data={
+            "enabled": payload.enabled,
+            "frequency": payload.frequency,
+            "channels": list(payload.channels),
+        },
+    )
+    await context.session.flush()
+    return _normalize_digest_config(org)
 
 
 @router.post("/digest/send", response_model=dict, status_code=status.HTTP_202_ACCEPTED)

@@ -176,19 +176,27 @@ La plataforma incorpora un catálogo organizacional y de sistema de plantillas D
   - `GET /api/v1/marketplace/templates/{template_id}/export` (`get_tenant_context`) y `POST /api/v1/marketplace/templates/import` (`require_admin`, `schema_version: "1.0"`).
 - **Frontend (`/workflows/marketplace`):** galería interactiva con búsqueda y filtros por categoría/origen, instalación directa hacia el editor `/workflows/[id]`, publicación desde workflow existente, exportación/importación JSON validada y gestión administrativa con degradación limpia para `MEMBER`/`VIEWER`.
 
+### Explorador de Auditoría, Webhooks DLQ y Digests Programados (Fase 3D)
+
+La plataforma expone herramientas administrativas para cumplimiento, inspección de auditoría inmutable y operación de entregas fallidas de webhooks (`require_admin` + aislamiento multi-tenant con PostgreSQL RLS):
+
+- **Auditoría y Cumplimiento (`/api/v1/audit`, `/settings/audit`):**
+  - `GET /api/v1/audit/logs` — listado paginado (`limit` `1..200`, `offset >= 0`) con filtros combinables (`action`, `resource_type`, `actor_type`, `actor_user_id`, `search`, `date_from`, `date_to`) y filtrado explícito por `org_id`.
+  - `GET /api/v1/audit/summary` — agregación por `action`, `resource_type` y `actor_type` en ventana configurable (`hours` `1..720`).
+  - `GET /api/v1/audit/export?fmt=csv|json` — exportación de hasta `5000` registros en **CSV** (sanitizando fórmulas `=`, `+`, `-`, `@`, `\t`, `\r` con prefijo `'`) o **JSON** UTC; toda exportación registra un evento inmutable `audit.exported`.
+- **Consola Operativa de Webhooks DLQ y Digests (`/settings/webhooks`):**
+  - Cola DLQ conectada a `GET /api/v1/webhooks/dlq`, `POST /api/v1/webhooks/dlq/{delivery_id}/retry` y `DELETE /api/v1/webhooks/dlq/{delivery_id}` (con confirmación inline).
+  - **Configuración de digest programado:** `GET /api/v1/orgs/digest/config` y `PATCH /api/v1/orgs/digest/config` (`enabled`, `frequency`: `daily | weekly`, `channels`: `["in_app", "email", "slack"]`, mínimo 1 canal cuando está habilitado y registro `digest.config_updated` en `audit_logs`), junto con el envío manual inmediato `POST /api/v1/orgs/digest/send?channels=in_app&window_hours=24`.
+
 ### Digest organizacional programado
 
-Un administrador habilita el digest enviando el objeto `digest` completo (el endpoint reemplaza su configuración anidada):
+Un administrador puede gestionar la programación de digests desde `/settings/webhooks` o directamente vía `PATCH /api/v1/orgs/digest/config`:
 
 ```json
 {
-  "settings": {
-    "digest": {
-      "enabled": true,
-      "frequency": "daily",
-      "channels": ["in_app", "email"]
-    }
-  }
+  "enabled": true,
+  "frequency": "daily",
+  "channels": ["in_app", "email"]
 }
 ```
 

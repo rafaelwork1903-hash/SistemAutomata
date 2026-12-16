@@ -650,4 +650,128 @@ export const MARKETPLACE_CATEGORY_LABELS: Record<MarketplaceCategory, string> = 
   custom: "Personalizado",
 };
 
+export type AuditActorType = "user" | "agent" | "system" | "webhook";
+export type AuditExportFormat = "csv" | "json";
+
+export interface AuditLogEntry {
+  id: string;
+  org_id: string;
+  actor_user_id: string | null;
+  actor_type: string;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  ip_address: string | null;
+  data: Record<string, unknown>;
+  detail: string | null;
+  created_at: string;
+}
+
+export interface AuditLogPage {
+  items: AuditLogEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface AuditSummary {
+  window_hours: number;
+  since: string;
+  total_events: number;
+  by_action: Record<string, number>;
+  by_resource_type: Record<string, number>;
+  by_actor_type: Record<string, number>;
+}
+
+export interface AuditLogQueryParams {
+  action?: string;
+  resource_type?: string;
+  actor_type?: string;
+  actor_user_id?: string;
+  search?: string;
+  date_from?: string;
+  date_to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export type WebhookDeliveryStatus = "pending" | "retrying" | "succeeded" | "dead_letter";
+
+export interface WebhookDeliveryItem {
+  id: string;
+  provider: string;
+  event_type: string;
+  endpoint_path: string;
+  status: WebhookDeliveryStatus | string;
+  attempts: number;
+  max_attempts: number;
+  next_retry_at: string | null;
+  last_error: string | null;
+  processed_at: string | null;
+  created_at: string;
+}
+
+export interface WebhookDeliveryPage {
+  items: WebhookDeliveryItem[];
+  total: number;
+  offset: number;
+  limit: number;
+}
+
+export interface WebhookRetryResult {
+  id: string;
+  status: WebhookDeliveryStatus | string;
+  attempts: number;
+  next_retry_at: string | null;
+  processed_at: string | null;
+  last_error: string | null;
+}
+
+export type DigestFrequency = "daily" | "weekly";
+export type DigestChannel = "in_app" | "email" | "slack";
+
+export interface DigestConfig {
+  enabled: boolean;
+  frequency: DigestFrequency;
+  channels: DigestChannel[];
+  last_sent_at: string | null;
+}
+
+export interface DigestConfigUpdatePayload {
+  enabled: boolean;
+  frequency: DigestFrequency;
+  channels: DigestChannel[];
+}
+
+export interface DigestSendResult {
+  digest: {
+    org_id: string;
+    org_name: string;
+    window_hours: number;
+    window_start: string;
+    generated_at: string;
+    metrics: Record<string, number>;
+    summary: string;
+    llm: { provider: string; model: string } | null;
+  };
+  recipients: number;
+  dispatched: {
+    user_id: string;
+    channels: { channel: string; ok: boolean }[];
+  }[];
+}
+
+export const AUDIT_ACTOR_LABELS: Record<string, string> = {
+  user: "Usuario",
+  agent: "Agente IA",
+  system: "Sistema",
+  webhook: "Webhook",
+};
+
+export const DLQ_STATUS_LABELS: Record<string, string> = {
+  pending: "Pendiente",
+  retrying: "Reintentando",
+  succeeded: "Exitoso",
+  dead_letter: "Dead-letter",
+};
 

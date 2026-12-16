@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     agents,
     approvals,
+    audit,
     auth,
     billing,
     dlq,
@@ -42,6 +43,7 @@ for module_router in (
     dlq.router,
     sandbox.router,
     observability.router,
+    audit.router,
 ):
     api_router.include_router(module_router)
 

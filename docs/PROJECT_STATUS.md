@@ -2,9 +2,9 @@
 
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
-**Última actualización:** 2026-12-15  
-**Rama principal:** `main` (Fase 1, Fase 2, Fase 3A y Fase 3B mergeadas en `fecf7b3`; Fase 3C auditada en `feat/fase-3c-template-marketplace`)
-**Estado general:** **Fase 1, Fase 2 (2A + 2B + 2C), Fase 3A y Fase 3B (Stripe + SSO/OIDC) mergeadas en `main` (`fecf7b3`). Fase 3C — Marketplace Interno de Plantillas de Workflows auditada y corregida en `feat/fase-3c-template-marketplace` (lista para `git push`, PR y CI PostgreSQL + Redis). Siguiente en cola: Fase 3D (Explorador de Auditoría/Cumplimiento y Consola Operativa de Webhooks DLQ/Digests).**
+**Última actualización:** 2026-12-16  
+**Rama principal:** `main` (Fase 1, Fase 2, Fase 3A, Fase 3B y Fase 3C mergeadas; Fase 3D auditada y corregida lista para `feat/fase-3d-audit-compliance-ops`)
+**Estado general:** **Fase 1, Fase 2 (2A + 2B + 2C), Fase 3A, Fase 3B, Fase 3C y Fase 3D completadas y auditadas. Siguiente hito en cola: Fase 3E — Preferencias de Notificaciones (Horarios Silenciosos), Dispositivos Móviles Push (Expo/FCM/APNs) y Retención de Auditoría.**
 
 ---
 
@@ -23,7 +23,8 @@
 | **Fase 3A** | Observabilidad (OpenTelemetry + métricas operativas) y cuotas/límites por organización | ✅ Completado (mergeado en `main`) | 100% |
 | **Fase 3B** | Planes y facturación Stripe + SSO/OIDC Enterprise por organización | ✅ Completado (mergeado en `main`, `fecf7b3`) | 100% |
 | **Fase 3C** | Marketplace interno de plantillas de workflows (catálogo organizacional, publicación/clonado, versionado y export/import JSON) | ✅ Completado (auditado y corregido) | 100% |
-| **Fase 3D** | Explorador de Auditoría/Cumplimiento (`AuditLog` + exportación CSV/JSON) y Consola Operativa de Webhooks DLQ & Digests | ⏳ En cola | 0% |
+| **Fase 3D** | Explorador de Auditoría/Cumplimiento (`AuditLog` + exportación CSV/JSON) y Consola Operativa de Webhooks DLQ & Digests | ✅ Completado y Auditado | 100% |
+| **Fase 3E** | Preferencias de Notificaciones (Horarios Silenciosos), Dispositivos Móviles Push (Expo/FCM/APNs) y Retención Automática de Auditoría | ⏳ En cola | 0% |
 
 ---
 
@@ -106,13 +107,59 @@
 
 ---
 
-## Próxima Tarea en Cola — Fase 3D: Explorador de Auditoría/Cumplimiento (`AuditLog` + Exportación CSV/JSON) y Consola Operativa de Webhooks DLQ & Digests
+## Próxima Tarea en Cola — Fase 3E: Preferencias de Notificaciones (Horarios Silenciosos), Dispositivos Móviles Push (Expo/FCM/APNs) y Retención Automática de Auditoría
 
-> **Rama de trabajo:** `feat/fase-3d-audit-compliance-ops` (crear desde `main` actualizado tras mergear Fase 3C)  
-> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-019`) y, para todo cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`, `metadata.json` ni `package.json` raíz con `"workspaces"`**, **mantener `API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"`**, **usar solo utilidades válidas de Tailwind v3.4**, y **no automarcar "Auditado"**.
+> **Rama de trabajo:** `feat/fase-3e-push-preferences-retention` (crear desde `main` actualizado tras mergear Fase 3D)  
+> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-020`) y, para todo cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`, `metadata.json` ni `package.json` raíz con `"workspaces"`**, **mantener `API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"`**, **usar solo utilidades válidas de Tailwind v3.4**, y **no automarcar "Auditado"**.
+
+### Parte 1 — Modelos + Migración Alembic `0006` + RLS
+- [ ] **[NEW]** `backend/app/db/models/mobile_push.py` (exportado en `backend/app/db/models/__init__.py` + migración Alembic idempotente `backend/alembic/versions/0006_mobile_push_preferences.py` con `down_revision = "0005"`, `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()` + `"mobile_push_devices"` y `"notification_preferences"` en `RLS_TABLES` de `backend/app/db/rls.py`):
+  - `MobilePushDevice` (`mobile_push_devices`, `OrgScopedMixin`, `TimestampMixin`):
+    - `user_id: UUID` (FK `users.id` `ON DELETE CASCADE`, indexado), `platform: str` (`"expo"` | `"fcm"` | `"apns"`), `token: str` (`Text`, único por `(org_id, token)` o global, validado no vacío), `device_name: str | None`, `app_version: str | None`, `is_active: bool` (default `True`), `last_seen_at: datetime | None`.
+  - `NotificationPreference` (`notification_preferences`, `OrgScopedMixin`, `TimestampMixin`, `UniqueConstraint("org_id", "user_id")`):
+    - `user_id: UUID` (FK `users.id` `ON DELETE CASCADE`), `channels_enabled: dict[str, bool]` (JSONB default `{"in_app": True, "email": True, "slack": True, "push": True}`), `quiet_hours_enabled: bool` (default `False`), `quiet_start: str` (`"22:00"`, formato `HH:MM`), `quiet_end: str` (`"08:00"`, formato `HH:MM`), `timezone: str` (default `"UTC"`, validado con `zoneinfo.ZoneInfo`), `bypass_critical_hitl: bool` (default `True`).
+
+### Parte 2 — Servicio Push Móvil, Horarios Silenciosos en `NotificationRouter` y Retención `AuditLog`
+- [ ] **[NEW]** `backend/app/connectors/mobile_push.py` y actualización de `backend/app/core/config.py` + `.env.example` (preservando todas las variables previas):
+  - Settings opcionales `EXPO_ACCESS_TOKEN`, `FCM_SERVER_KEY`, `DEFAULT_AUDIT_RETENTION_DAYS=0` (`0 = sin purga automática`).
+  - Conector `MobilePushConnector` con `httpx.AsyncClient` + timeouts explícitos para despachar tokens `expo` (`https://exp.host/--/api/v2/push/send`) y `fcm` sin exponer tokens en logs/errores, devolviendo lista de tokens inválidos (`DeviceNotRegistered` / `NotRegistered`) para desactivarlos automáticamente (`is_active = False`).
+- [ ] `backend/app/services/notification_router.py`:
+  - Consultar `NotificationPreference` para `(org_id, user_id)` antes de despachar; respetar canales deshabilitados y ventana de **horarios silenciosos** usando `ZoneInfo(pref.timezone)` (soportando rangos nocturnos que cruzan medianoche, ej. `22:00 -> 08:00`), con bypass opcional para aprobaciones críticas (`category == "approval"` cuando `bypass_critical_hitl=True`) e `in_app` siempre persistido o marcado claramente (`detail="quiet_hours_active"` / `DeliveryStatus.SKIPPED` en canales externos).
+  - En canal `"push"`, además de `PushSubscription` (Web Push VAPID), enviar a los `MobilePushDevice` activos del `(org_id, user_id)` y desactivar tokens inválidos reportados por el proveedor.
+- [ ] `backend/app/services/audit_query_service.py` y `backend/app/workers/arq_worker.py`:
+  - Política de retención `retention_days` (`0` = ilimitado, o `30..3650` días) almacenada en `Organization.settings["audit_retention"]` (dict nuevo de primer nivel por `INC-011`).
+  - `AuditQueryService.purge_expired_logs(retention_days, *, actor_user_id=None)` + cron diario `audit_retention_sweep` en `WorkerSettings` (`cron_jobs` con `timezone = UTC` por `INC-012`), ejecutado con `tenant_session(org_id)` por cada org activa con `retention_days > 0` y registrando `record_audit(..., action="audit.purged", data={"deleted_count": ..., "retention_days": ...})` cuando purgue filas.
+
+### Parte 3 — Endpoints API v1 (`/api/v1/notifications/*` y `/api/v1/audit/retention`)
+- [ ] `backend/app/schemas/notification.py`, `backend/app/schemas/audit.py` y `backend/app/schemas/__init__.py`:
+  - `NotificationPreferenceRead` / `NotificationPreferenceUpdate` (validación `HH:MM`, `ZoneInfo`, `StrictBool`).
+  - `MobilePushDeviceCreate` / `MobilePushDeviceRead` (`platform`: `Literal["expo", "fcm", "apns"]`, token acotado y enmascarado en `Read` o sin secretos innecesarios).
+  - `AuditRetentionRead` / `AuditRetentionUpdate` (`retention_days: StrictInt`, `0` o `30..3650`, validado explícitamente para rechazar `1..29` y booleanos `true`/`false` por `INC-017`).
+- [ ] `backend/app/api/v1/notifications.py` y `backend/app/api/v1/audit.py`:
+  - `GET /api/v1/notifications/preferences` y `PUT /api/v1/notifications/preferences` (`Depends(get_tenant_context)`).
+  - `GET /api/v1/notifications/devices`, `POST /api/v1/notifications/devices` (`201`, upsert por `(org_id, user_id, token)`) y `DELETE /api/v1/notifications/devices/{device_id}` (`204`, scope `org_id` + `user_id`).
+  - `GET /api/v1/audit/retention` y `PATCH /api/v1/audit/retention` (`Depends(require_admin)`, actualiza `Organization.settings["audit_retention"]` con dict nuevo y registra `audit.retention_updated`).
+
+### Parte 4 — Frontend (`/settings/profile` y `/settings/audit` + Mock Backend)
+- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/app/(operativo)/settings/profile/page.tsx`, `frontend/src/app/(operativo)/settings/audit/page.tsx`, `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts`:
+  - En `/settings/profile`: añadir tarjeta **"Horarios silenciosos y canales"** (`GET/PUT /api/v1/notifications/preferences` con toggles por canal, `quiet_start`/`quiet_end`, selector de `timezone` IANA y `bypass_critical_hitl`) + tarjeta **"Dispositivos móviles Push"** (`GET/POST/DELETE /api/v1/notifications/devices` con plataforma `expo`/`fcm`/`apns`, registro de token y revocación inline).
+  - En `/settings/audit`: añadir sección compacta **"Política de retención"** (`GET/PATCH /api/v1/audit/retention`) con opciones (`0 = Sin purga`, `90`, `180`, `365` días o personalizado) y feedback inline.
+  - Respetar reseteo al cambiar `currentOrganization?.id` (`INC-017`, `INC-020`), sin `window.location.href`, con validación estricta en `mock-backend.ts` y pruebas en `mock-backend.test.ts`.
+
+### Parte 5 — Pruebas y Verificación Obligatoria (0 errores / 0 warnings)
+- [ ] **[NEW]** `backend/tests/unit/test_fase3e_push_retention.py`: unit tests para lógica de horarios silenciosos (incluyendo cruce de medianoche `22:00 -> 08:00` y bypass HITL), validación `ZoneInfo`/`HH:MM`, desactivación automática de tokens Expo/FCM inválidos, validación `AuditRetentionUpdate` (`StrictInt`, `0` o `>= 30`), actualización JSONB (`INC-011`) y `create_worker(WorkerSettings)` + `calculate_next` con `audit_retention_sweep` (`INC-012`).
+- [ ] **[NEW]** `backend/tests/integration/test_fase3e_e2e.py`: E2E contra PostgreSQL + RLS verificando RBAC (`audit/retention` `403` para `MEMBER`/`VIEWER`, `200` para `ADMIN`/`OWNER`), aislamiento multi-tenant de `mobile_push_devices` y `notification_preferences`, supresión por quiet hours en `NotificationRouter` y purga `AuditQueryService.purge_expired_logs` sin afectar a `second_tenant`.
+- [ ] Verificar backend (`ruff check .`, `pytest tests/unit -v`, `pytest tests/integration --collect-only -q` o AST/lint + contraste de rutas E2E contra routers reales por `INC-019`) y frontend (`npm ci --dry-run`, `npm run typecheck`, `npm run lint`, `NODE_ENV=production npm run build`, `npx tsx --test frontend/src/lib/mock-backend.test.ts` + inspección Chromium `playwright-cli` en `/settings/profile` y `/settings/audit`).
+
+---
+
+## Checklist — Fase 3D (Completado y Auditado)
+
+> **Rama de trabajo:** `feat/fase-3d-audit-compliance-ops` (auditada y corregida el 2026-12-16, lista para `git push`, PR contra `main` y CI)  
+> **Nota de auditoría (`INC-020`):** Corregido reset accidental de filtros al cambiar `limit`/`summaryHours` en `/settings/audit`, corregida paginación al descartar la última fila en `/settings/webhooks`, separados filtros `draft`/`applied`, preservados borradores de digest al enviar manualmente, endurecida sanitización CSV para `\n` inicial y corregida validación de `0`/fechas TZ en `mock-backend.ts`.
 
 ### Parte 1 — Servicio y Endpoints de Auditoría y Cumplimiento (`/api/v1/audit`, RLS + RBAC)
-- [ ] **[NEW]** `backend/app/schemas/audit.py` y **[NEW]** `backend/app/services/audit_query_service.py` (`from __future__ import annotations`, exportados en `schemas/__init__.py` y `services/__init__.py`):
+- [x] **[NEW]** `backend/app/schemas/audit.py` y **[NEW]** `backend/app/services/audit_query_service.py` (`from __future__ import annotations`, exportados en `schemas/__init__.py` y `services/__init__.py`):
   - `AuditLogRead` + `AuditLogPage` (`items`, `total`, `limit`, `offset`) y `AuditSummaryRead` (conteos por `action` / `resource_type` / `actor_type` en ventana configurable `hours` `1..720`).
   - `AuditQueryService(session, org_id)`:
     - Consulta estricta filtrada por `AuditLog.org_id == org_id` (defensa en profundidad sobre RLS de `audit_logs`) con filtros combinables: `action`, `resource_type`, `actor_type` (`user` | `agent` | `system` | `webhook`), `actor_user_id`, `search` (por `action`, `resource_type`, o coincidencia textual en `resource_id`/`data`), `date_from`, `date_to`, `limit` (`1..200`, default `50`) y `offset` (`>= 0`).
@@ -120,25 +167,25 @@
       - `json`: devuelve arreglo JSON limpio con `created_at` ISO-8601 UTC.
       - `csv`: sanitizar obligatoriamente toda celda textual que comience por `=`, `+`, `-`, `@`, `\t` o `\r` (prefijo `'`) contra inyección de fórmulas en Excel/Sheets, y fijar `Content-Disposition: attachment; filename="audit-logs-<org_id>.csv"`.
       - Toda exportación DEBE registrar un evento inmutable `record_audit(..., action="audit.exported", resource_type="audit_log", data={"format": fmt, "row_count": len(rows)})`.
-- [ ] **[NEW]** `backend/app/api/v1/audit.py` (registrado en `backend/app/api/v1/router.py`):
+- [x] **[NEW]** `backend/app/api/v1/audit.py` (registrado en `backend/app/api/v1/router.py`):
   - `GET /api/v1/audit/logs` (`Depends(require_admin)`, `AuditLogPage`)
   - `GET /api/v1/audit/summary` (`Depends(require_admin)`, `AuditSummaryRead`)
   - `GET /api/v1/audit/export` (`Depends(require_admin)`, query `fmt: Literal["csv", "json"] = "csv"`, mismos filtros -> `StreamingResponse` / `Response` con media type `text/csv; charset=utf-8` o `application/json`).
 
 ### Parte 2 — Configuración Segura de Digest Programado (`/api/v1/orgs/digest/config`)
-- [ ] `backend/app/schemas/org.py` (o `observability.py`) y `backend/app/api/v1/orgs.py`:
+- [x] `backend/app/schemas/org.py` (o `observability.py`) y `backend/app/api/v1/orgs.py`:
   - `GET /api/v1/orgs/digest/config` (`Depends(require_admin)`): devuelve `{enabled, frequency, channels, last_sent_at}` normalizado desde `org.settings.get("digest", {})`.
   - `PATCH /api/v1/orgs/digest/config` (`Depends(require_admin)`): valida `enabled: StrictBool`, `frequency: Literal["daily", "weekly"]`, `channels: list[Literal["in_app", "email", "slack"]]` (al menos 1 canal si `enabled=True`, else `422`), actualiza `org.settings` asignando un dict nuevo de primer nivel (`INC-011`) y registra `record_audit(..., action="digest.config_updated", ...)`.
 
 ### Parte 3 — Frontend Administrativo (`/settings/audit` y `/settings/webhooks`)
-- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, **[NEW]** `frontend/src/app/(operativo)/settings/audit/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/webhooks/page.tsx` (+ soporte completo en `mock-backend.ts` y `mock-backend.test.ts` bajo guarda `INC-016`):
+- [x] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, **[NEW]** `frontend/src/app/(operativo)/settings/audit/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/webhooks/page.tsx` (+ soporte completo en `mock-backend.ts` y `mock-backend.test.ts` bajo guarda `INC-016`):
   - **`/settings/audit` (Auditoría y Cumplimiento):** resumen de actividad, filtros (`action`, `resource_type`, `actor_type`, `search`, rango de fechas), tabla paginada con inspector expandible de `data` JSON, y botones **Exportar CSV** / **Exportar JSON** autenticados vía `fetch` + `Authorization: Bearer` + `Blob` (nunca tokens en URL). Manejo limpio de `403` para `MEMBER`/`VIEWER` y limpieza de estado al cambiar de organización (`INC-017`, `INC-019`).
   - **`/settings/webhooks` (DLQ de Webhooks y Digests):** listado paginado de `GET /api/v1/webhooks/dlq` con filtro por `status` (`pending` | `retrying` | `delivered` | `dead_letter` | `discarded`) y `provider`, botones **"Reintentar"** (`POST /api/v1/webhooks/dlq/{id}/retry`) y **"Descartar"** (`DELETE /api/v1/webhooks/dlq/{id}`) con confirmación inline, más tarjeta **"Digests Programados"** conectada a `GET`/`PATCH /api/v1/orgs/digest/config` y botón **"Enviar digest ahora"** (`POST /api/v1/orgs/digest/send`).
 
 ### Parte 4 — Pruebas y Verificación Obligatoria (0 errores / 0 warnings)
-- [ ] **[NEW]** `backend/tests/unit/test_fase3d_audit_ops.py`: unit tests para filtros `AuditQueryService`, sanitización anti-CSV-formula-injection (`=CMD`, `+1`, `-1`, `@SUM`), JSONB dict nuevo en `digest/config` (`INC-011`) y validación de canales vacíos (`422`).
-- [ ] **[NEW]** `backend/tests/integration/test_fase3d_e2e.py`: E2E contra PostgreSQL + RLS verificando RBAC (`VIEWER`/`MEMBER` -> `403`, `ADMIN`/`OWNER` -> `200`), filtros combinados en `/api/v1/audit/logs`, exportación CSV/JSON + creación de `audit.exported`, `GET`/`PATCH /api/v1/orgs/digest/config` + `AuditLog`, y aislamiento RLS estricto entre `tenant` y `second_tenant`.
-- [ ] Verificar backend (`ruff check .`, `pytest tests/unit -v`, `pytest tests/integration --collect-only -q` o AST/lint si no hay `.venv` local + contrastar todas las rutas E2E contra routers reales por `INC-019`) y frontend (`npm ci --dry-run`, `npm run typecheck`, `npm run lint`, `NODE_ENV=production npm run build`, `npx tsx --test frontend/src/lib/mock-backend.test.ts` + inspección Chromium `playwright-cli` en `/settings/audit` y `/settings/webhooks`).
+- [x] **[NEW]** `backend/tests/unit/test_fase3d_audit_ops.py`: unit tests para filtros `AuditQueryService`, sanitización anti-CSV-formula-injection (`=CMD`, `+1`, `-1`, `@SUM`), JSONB dict nuevo en `digest/config` (`INC-011`) y validación de canales vacíos (`422`).
+- [x] **[NEW]** `backend/tests/integration/test_fase3d_e2e.py`: E2E contra PostgreSQL + RLS verificando RBAC (`VIEWER`/`MEMBER` -> `403`, `ADMIN`/`OWNER` -> `200`), filtros combinados en `/api/v1/audit/logs`, exportación CSV/JSON + creación de `audit.exported`, `GET`/`PATCH /api/v1/orgs/digest/config` + `AuditLog`, y aislamiento RLS estricto entre `tenant` y `second_tenant`.
+- [x] Verificar backend (`ruff check .`, `pytest tests/unit -v`, `pytest tests/integration --collect-only -q` o AST/lint si no hay `.venv` local + contrastar todas las rutas E2E contra routers reales por `INC-019`) y frontend (`npm ci --dry-run`, `npm run typecheck`, `npm run lint`, `NODE_ENV=production npm run build`, `npx tsx --test frontend/src/lib/mock-backend.test.ts` + inspección Chromium `playwright-cli` en `/settings/audit` y `/settings/webhooks`).
 
 ---
 
@@ -437,6 +484,31 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-16 — Auditoría y Corrección de Fase 3D + Cola de Fase 3E (`feat/fase-3d-audit-compliance-ops`, Auditor)
+- **Contexto:** Auditoría línea por línea de todos los archivos backend, frontend, tests y mock backend entregados en **Fase 3D**, más definición completa de **Fase 3E** en cola.
+- **Hallazgos y correcciones aplicadas (`INC-020`):**
+  1. `frontend/src/app/(operativo)/settings/audit/page.tsx`: desacoplado el `useEffect` de cambio de organización respecto a `limit` y `summaryHours` mediante handlers dedicados (`handleLimitChange`, `handleSummaryHoursChange`, `loadLogsOnly`, `loadSummaryOnly`) para no borrar filtros activos ni resultados al cambiar el tamaño de página o la ventana del resumen; añadida validación inline para rangos `Desde > Hasta`.
+  2. `frontend/src/app/(operativo)/settings/webhooks/page.tsx`: separados filtros borrador (`draftStatus`/`draftProvider`) de filtros aplicados (`appliedStatus`/`appliedProvider`), corregido retroceso automático de página (`offset - DLQ_LIMIT`) al descartar la última entrega de una página > 1, y preservado el borrador de configuración de digests al ejecutar **"Enviar digest ahora"** (`setSavedDigest` sin sobrescribir inputs editados).
+  3. `backend/app/services/audit_query_service.py` y `frontend/src/lib/mock-backend.ts`: añadido `"\n"` a `CSV_FORMULA_PREFIXES` y `lstrip()` / `/^\s+/` en `sanitize_csv_cell` / `sanitizeCsvCell` para neutralizar payloads multilínea (`\n=CMD`, ` \n+1`).
+  4. `frontend/src/lib/mock-backend.ts`: eliminada coerción falsy `|| 24` / `|| 5000` en `?hours=0`, `?window_hours=0` y `?max_rows=0` (ahora devuelven `422` igual que FastAPI), y reemplazada comparación lexicográfica de `date_from`/`date_to` por `Date.parse(...)` para soportar offsets `+00:00`.
+  5. `backend/tests/unit/test_fase3d_audit_ops.py` y `frontend/src/lib/mock-backend.test.ts`: añadidas pruebas de regresión para `\n=CMD`, camino positivo `get_summary(hours=24)` + rechazo `hours=721`, clamping `list_logs`, parámetros `0 -> 422` y filtros con `+00:00`.
+- **Contraste de contratos y checklist:** Todas las rutas E2E (`/api/v1/audit/{logs,summary,export}`, `/api/v1/orgs/digest/{config,send}`) coinciden exactamente con los routers reales y exigen `Depends(require_admin)`; checklist íntegro sin artefactos de preview (`bun.lock`, `metadata.json`, `"workspaces"`).
+- **Verificación ejecutada:** Frontend (`npm ci --dry-run`, `typecheck`, `lint`, `build`, `mock-backend.test.ts` y recorrido Chromium `playwright-cli` en `/settings/audit` y `/settings/webhooks`) y chequeo AST/estático Python (**0 errores, 0 warnings**). Nota: `.venv`/PostgreSQL/Redis no están presentes en este contenedor snapshot, por lo que la suite `ruff` + `pytest` completa corre en GitHub Actions CI.
+- **Siguiente paso recomendado:** Sincronizar la rama `feat/fase-3d-audit-compliance-ops` (excluyendo `package.json` raíz de preview), hacer `git push`, abrir PR contra `main`, confirmar CI verde y lanzar **Fase 3E (`feat/fase-3e-push-preferences-retention`)**.
+
+### 2026-12-16 — Implementación de Fase 3D: Explorador de Auditoría/Cumplimiento y Consola de Webhooks DLQ & Digests (`feat/fase-3d-audit-compliance-ops`)
+- **Contexto:** Implementación completa de las Partes 1–4 de **Fase 3D** siguiendo `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-019`) y `/modern-web-guidance`.
+- **Archivos creados/modificados:**
+  1. `backend/app/schemas/audit.py`, `backend/app/schemas/organization.py`, `backend/app/schemas/__init__.py`: Schemas `AuditLogRead`, `AuditLogPage`, `AuditSummaryRead`, `DigestConfigRead` y `DigestConfigUpdate` (`StrictBool`, `Literal["daily", "weekly"]`, validador de canal requerido cuando `enabled=True`).
+  2. `backend/app/services/audit_query_service.py`, `backend/app/services/__init__.py`, `backend/app/api/v1/audit.py`, `backend/app/api/v1/router.py`: `AuditQueryService` con filtro explícito `AuditLog.org_id == org_id` sobre RLS, filtros combinables (`action`, `resource_type`, `actor_type`, `actor_user_id`, `search`, `date_from`, `date_to`), agregación `summary` (`1..720h`), exportación CSV/JSON (`max_rows=5000`) con sanitización anti-CSV-formula-injection (`=`, `+`, `-`, `@`, `\t`, `\r`) y registro inmutable `audit.exported`. Endpoints admin (`require_admin`) bajo `/api/v1/audit`.
+  3. `backend/app/api/v1/orgs.py`: Endpoints `GET /api/v1/orgs/digest/config` y `PATCH /api/v1/orgs/digest/config` (`require_admin`) asignando diccionario nuevo de primer nivel en `org.settings` (`INC-011`), preservando `last_sent_at` y registrando `AuditLog` (`digest.config_updated`).
+  4. `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, `frontend/src/app/(operativo)/settings/audit/page.tsx`, `frontend/src/app/(operativo)/settings/webhooks/page.tsx`, `frontend/src/app/api/v1/[...path]/route.ts`, `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts`: Consola `/settings/audit` (resumen, filtros, inspector JSON expandible, descarga autenticada `fetch` + `Bearer` + `Blob` sin tokens en URL), consola `/settings/webhooks` (DLQ con filtros, reintento, confirmación inline de descarte, configuración de digests programados y envío manual), manejo limpio de `403`, reseteo por organización (`currentOrganization?.id`) y soporte completo en mock backend.
+  5. `backend/tests/unit/test_fase3d_audit_ops.py` y `backend/tests/integration/test_fase3d_e2e.py`: Pruebas unitarias y E2E contra PostgreSQL + RLS verificando RBAC (`403`/`200`), filtros combinados, sanitización CSV, `audit.exported`, `digest/config` (`INC-011`, `422`) y aislamiento multi-tenant (`INC-019`).
+- **Verificación ejecutada:**
+  - Frontend: `npm --prefix frontend ci --dry-run`, `npm --prefix frontend run typecheck`, `npm --prefix frontend run lint`, `NODE_ENV=production npm --prefix frontend run build` (**0 errores, 0 warnings**, 22/22 rutas) y `npx --prefix frontend tsx --test frontend/src/lib/mock-backend.test.ts` (**10/10 passed**), más verificación visual y funcional en Chromium (`playwright-cli`) sobre `/settings/audit` y `/settings/webhooks` (0 errores/warnings de consola en desktop y móvil).
+  - Backend: chequeo AST, `py_compile` y formato/longitud `<= 100` en archivos nuevos/editados → **0 errores** (el snapshot de contenedor no incluye `.git`, `.venv` ni PostgreSQL; la ejecución completa de `ruff` y `pytest` corre en GitHub Actions CI).
+- **Siguiente paso recomendado:** Sincronizar la rama `feat/fase-3d-audit-compliance-ops` en el repositorio Git local/remoto, ejecutar CI con PostgreSQL + Redis y abrir PR hacia `main`.
 
 ### 2026-12-15 — Auditoría y Corrección de Fase 3C + Cola de Fase 3D (`feat/fase-3c-template-marketplace`, Auditor)
 - **Contexto:** Auditoría línea por línea de `6dd62e2` (`feat/fase-3c-template-marketplace`, 22 archivos sobre `origin/main` `fecf7b3`), verificación de la integridad de Fase 3B mergeada (`git diff 37185ef fecf7b3` vacío) y contraste de los resultados reportados por el programador.

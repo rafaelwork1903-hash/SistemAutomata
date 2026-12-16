@@ -1,6 +1,7 @@
 """Service layer package."""
 
 from app.services.approval_service import ApprovalService
+from app.services.audit_query_service import AuditQueryService, sanitize_csv_cell
 from app.services.audit_service import record_audit
 from app.services.billing_service import (
     PLAN_CATALOG,
@@ -56,6 +57,7 @@ __all__ = [
     "PLAN_CATALOG",
     "QUOTA_RESOURCE_MAP",
     "ApprovalService",
+    "AuditQueryService",
     "BillingError",
     "BillingService",
     "BillingUnavailableError",
@@ -90,6 +92,7 @@ __all__ = [
     "record_audit",
     "resolve_quotas",
     "resolve_stripe_event_org_id",
+    "sanitize_csv_cell",
     "validate_issuer_url",
     "verify_stripe_signature",
 ]

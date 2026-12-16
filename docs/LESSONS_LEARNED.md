@@ -254,3 +254,22 @@
   2. **Validación estricta de JSON importado (tipos y objeto completo):** validar explícitamente `isinstance(val, str)` (sin coerción `str(...)`) para metadatos de texto importados y aplicar `validate_no_embedded_secrets` sobre todo el subárbol `template`, no solo sobre `definition`.
   3. **Errores dentro de modales y limpieza al cambiar de tenant:** todo modal que dispare mutaciones (`POST`/`PATCH`/`DELETE`) debe mostrar su propio estado de error (`role="alert"`) dentro del modal; limpiar banners, confirmaciones y modales abiertos en `useEffect(..., [currentOrganization?.id])`, y validar tamaño/reseteo (`e.target.value = ""`) en `<input type="file">`.
 
+---
+
+## INC-020 — Reset accidental de filtros en `/settings/audit`, pérdida de paginación/borradores en `/settings/webhooks`, inyección CSV con `\n` y coerción falsy de `0` en query params en Fase 3D (2026-12-16)
+
+- **Síntoma:** Durante la auditoría línea por línea de Fase 3D se detectaron 4 fallos reales en backend, mock-backend y frontend:
+  1. **Destrucción de filtros activos al cambiar página o ventana en `/settings/audit`:** `useEffect` incluía `limit` y `summaryHours` junto con `currentOrganization?.id`, por lo que cambiar filas por página (`20 -> 50`) o la ventana del resumen (`24h -> 7 días`) borraba `draftFilters`, `appliedFilters`, `pageData`, `summary` y `notice`.
+  2. **Pérdida de página, filtros no aplicados y borradores sobrescritos en `/settings/webhooks`:**
+     - Al descartar la última entrega de una página > 1 (`offset > 0`), la recarga mantenía el `offset` obsoleto y dejaba al usuario varado en una tabla vacía sin controles de paginación.
+     - Al pulsar **"Enviar digest ahora"**, `syncDigestForm(refreshed)` pisaba cambios locales aún no guardados en `enabled`/`frequency`/`channels`.
+     - Los selects de filtro DLQ mutaban directamente el estado usado por paginación, refresco y acciones antes de pulsar **"Filtrar"**.
+  3. **Inyección de fórmulas CSV con `\n` inicial:** `sanitize_csv_cell` (`backend/app/services/audit_query_service.py` y `mock-backend.ts`) solo contemplaba `lstrip(" ")` y `("=", "+", "-", "@", "\t", "\r")`, dejando pasar celdas como `"\n=CMD"` o `" \n+1"`.
+  4. **Parámetros numéricos `0` silenciados en `mock-backend.ts` y comparación lexicográfica de fechas:** `Number(req.query.get("hours") ?? "24") || 24` convertía `?hours=0`, `?window_hours=0` y `?max_rows=0` en valores por defecto (`200`/`202`) en vez de devolver `422` como FastAPI; además `created_at < date_from` por string fallaba si se enviaban offsets `+00:00` frente a `.000Z`.
+- **Regla preventiva obligatoria:**
+  1. **Aislar `useEffect` de cambio de tenant:** el efecto con `[currentOrganization?.id]` SOLO debe resetear al cambiar de organización; cambios de `limit`, `summaryHours` o selectores secundarios deben usar handlers dedicados que preserven filtros y borradores.
+  2. **Paginación tras `DELETE` y estado borrador vs aplicado:** tras borrar el último elemento visible de una página con `offset > 0`, retroceder a `Math.max(0, offset - limit)`. Separar siempre `draft*` de `applied*` en formularios de filtro y evitar que acciones secundarias sobrescriban campos editables del formulario principal.
+  3. **Sanitización CSV completa:** incluir `"\n"` en `CSV_FORMULA_PREFIXES` y usar `lstrip()` / `/^\s+/` para neutralizar cualquier prefijo peligroso precedido por espacios, tabulaciones o saltos de línea.
+  4. **Validación estricta de enteros en query (`||` prohibido con `0`):** usar `raw === null ? defaultVal : Number(raw)` + `Number.isInteger(...)` y rangos explícitos, y comparar timestamps parseando con `Date.parse(...)`.
+
+
