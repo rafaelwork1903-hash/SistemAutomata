@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "postinstall": "test -d frontend/node_modules || npm --prefix frontend ci --no-audit --no-fund",
+    "predev": "test -d frontend/node_modules || npm --prefix frontend ci --no-audit --no-fund",
     "dev": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
     "start": "npm --prefix frontend run start",
