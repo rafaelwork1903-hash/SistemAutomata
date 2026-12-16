@@ -15,6 +15,7 @@ import {
   LogOut,
   Menu,
   Plug,
+  Store,
   Terminal,
   UserCircle,
   Workflow,
@@ -29,6 +30,7 @@ const primaryNav = [
   { href: "/approvals", label: "Aprobaciones", icon: ClipboardList },
   { href: "/notifications", label: "Notificaciones", icon: Bell },
   { href: "/workflows", label: "Flujos", icon: Workflow },
+  { href: "/workflows/marketplace", label: "Marketplace", icon: Store },
 ];
 
 const settingsNav = [
@@ -61,8 +63,12 @@ export function Sidebar({
     router.replace("/login");
   };
 
-  const isActive = (href: string) =>
-    pathname === href || pathname.startsWith(`${href}/`);
+  const isActive = (href: string) => {
+    if (href === "/workflows" && pathname.startsWith("/workflows/marketplace")) {
+      return false;
+    }
+    return pathname === href || pathname.startsWith(`${href}/`);
+  };
 
   return (
     <>
@@ -215,8 +221,10 @@ export function Topbar({ onMenuToggle }: { onMenuToggle?: () => void }) {
   const pathname = usePathname();
 
   const currentSection =
-    ALL_NAV.find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
-      ?.label ?? "Centro Operativo";
+    [...ALL_NAV]
+      .sort((a, b) => b.href.length - a.href.length)
+      .find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))?.label ??
+    "Centro Operativo";
 
   const handleOrgChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
     const orgId = e.target.value;

@@ -163,6 +163,19 @@ BILLING_PORTAL_RETURN_URL=http://localhost:3000/settings/billing
 SSO_STATE_TTL_SECONDS=600
 ```
 
+### Marketplace Interno de Plantillas de Workflows (Fase 3C)
+
+La plataforma incorpora un catálogo organizacional y de sistema de plantillas DAG reutilizables con versionado semver, publicación directa desde workflows existentes, exportación/importación JSON portable y aislamiento estricto por tenant (`workflow_templates` con PostgreSQL `FORCE ROW LEVEL SECURITY`, migración `0005_workflow_templates.py`):
+
+- **Catálogo unificado y seguridad:** combina las plantillas built-in del sistema (`source="system"`, solo lectura) con las plantillas de la organización (`source="organization"`, filtradas explícitamente por `org_id`). Rechaza DAGs cíclicos y bloquea claves/tokens secretos embebidos (`secret`, `api_key`, `access_token`, `password`) preservando referencias de plantilla `{{...}}`.
+- **Instalación controlada por cuota:** `POST /api/v1/marketplace/templates/{template_ref}/install` (`require_member`) valida `QuotaService.check_quota("active_workflows")` (`429 Too Many Requests` si se excede), crea un `Workflow` real, incrementa `install_count` en plantillas organizacionales y registra `AuditLog` (`marketplace.template_installed`).
+- **Endpoints API v1 (`/api/v1/marketplace`):**
+  - `GET /api/v1/marketplace/templates` y `GET /api/v1/marketplace/templates/{template_ref}` (`get_tenant_context`; `include_unpublished=true` restringido a `ADMIN`/`OWNER`).
+  - `POST /api/v1/marketplace/templates`, `POST /api/v1/marketplace/templates/from-workflow/{workflow_id}`, `PATCH /api/v1/marketplace/templates/{template_id}`, `DELETE /api/v1/marketplace/templates/{template_id}` (`require_admin`).
+  - `POST /api/v1/marketplace/templates/{template_ref}/install` (`require_member`).
+  - `GET /api/v1/marketplace/templates/{template_id}/export` (`get_tenant_context`) y `POST /api/v1/marketplace/templates/import` (`require_admin`, `schema_version: "1.0"`).
+- **Frontend (`/workflows/marketplace`):** galería interactiva con búsqueda y filtros por categoría/origen, instalación directa hacia el editor `/workflows/[id]`, publicación desde workflow existente, exportación/importación JSON validada y gestión administrativa con degradación limpia para `MEMBER`/`VIEWER`.
+
 ### Digest organizacional programado
 
 Un administrador habilita el digest enviando el objeto `digest` completo (el endpoint reemplaza su configuración anidada):

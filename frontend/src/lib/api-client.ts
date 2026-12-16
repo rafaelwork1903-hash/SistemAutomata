@@ -12,6 +12,12 @@ import type {
   BillingSummary,
   Integration,
   LLMProfile,
+  MarketplaceExportBundle,
+  MarketplaceImportPayload,
+  MarketplacePublishFromWorkflowPayload,
+  MarketplaceTemplate,
+  MarketplaceTemplateCreatePayload,
+  MarketplaceTemplateUpdatePayload,
   MembershipDetailed,
   NotificationList,
   OAuthAuthorizeResult,
@@ -377,6 +383,71 @@ export const api = {
     request<SSOAuthorizeResult>(
       `/api/v1/sso/${encodeURIComponent(orgSlug.trim().toLowerCase())}/authorize`,
     ),
+
+  // ---------- Marketplace (Fase 3C) ----------
+  listMarketplaceTemplates: (params?: {
+    category?: string;
+    search?: string;
+    source?: string;
+    include_unpublished?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set("category", params.category);
+    if (params?.search) qs.set("search", params.search);
+    if (params?.source) qs.set("source", params.source);
+    if (params?.include_unpublished) qs.set("include_unpublished", "true");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<MarketplaceTemplate[]>(`/api/v1/marketplace/templates${suffix}`);
+  },
+  getMarketplaceTemplate: (templateRef: string) =>
+    request<MarketplaceTemplate>(
+      `/api/v1/marketplace/templates/${encodeURIComponent(templateRef)}`,
+    ),
+  createMarketplaceTemplate: (body: MarketplaceTemplateCreatePayload) =>
+    request<MarketplaceTemplate>("/api/v1/marketplace/templates", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  publishWorkflowToMarketplace: (
+    workflowId: string,
+    body: MarketplacePublishFromWorkflowPayload = {},
+  ) =>
+    request<MarketplaceTemplate>(
+      `/api/v1/marketplace/templates/from-workflow/${encodeURIComponent(workflowId)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  updateMarketplaceTemplate: (templateId: string, body: MarketplaceTemplateUpdatePayload) =>
+    request<MarketplaceTemplate>(
+      `/api/v1/marketplace/templates/${encodeURIComponent(templateId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+    ),
+  deleteMarketplaceTemplate: (templateId: string) =>
+    request<void>(`/api/v1/marketplace/templates/${encodeURIComponent(templateId)}`, {
+      method: "DELETE",
+    }),
+  installMarketplaceTemplate: (templateRef: string, body?: { name?: string }) =>
+    request<Workflow>(
+      `/api/v1/marketplace/templates/${encodeURIComponent(templateRef)}/install`,
+      {
+        method: "POST",
+        body: JSON.stringify(body ?? {}),
+      },
+    ),
+  exportMarketplaceTemplate: (templateId: string) =>
+    request<MarketplaceExportBundle>(
+      `/api/v1/marketplace/templates/${encodeURIComponent(templateId)}/export`,
+    ),
+  importMarketplaceTemplate: (body: MarketplaceImportPayload) =>
+    request<MarketplaceTemplate>("/api/v1/marketplace/templates/import", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
 };
 
 export { API_BASE };

@@ -304,3 +304,144 @@ test("billing summary returns plan catalog and SSO config enforces anti-SSRF and
   );
 });
 
+test("marketplace catalog supports publish-from-workflow, secret/cycle rejection, install quota 429, and export/import", () => {
+  const store = createMockBackendStore();
+  const loginRes = call(store, "POST", "auth/login", {
+    body: { email: "admin@sistemautomata.com", password: "password123" },
+  });
+  const token = (loginRes.body as TokenPair).access_token;
+
+  const catalogRes = call(store, "GET", "marketplace/templates", { token });
+  assert.equal(catalogRes.status, 200);
+  const catalog = catalogRes.body as { slug: string; source: string; install_count: number }[];
+  assert.ok(catalog.some((t) => t.source === "system" && t.slug === "incident_to_linear"));
+  assert.ok(catalog.some((t) => t.source === "organization" && t.slug === "conciliacion-odoo-hitl"));
+
+  // Reject cyclic DAG & embedded secret on create/import
+  const secretCreate = call(store, "POST", "marketplace/templates", {
+    token,
+    body: {
+      slug: "bad-secret-tpl",
+      name: "Bad Secret",
+      category: "alerts",
+      definition: {
+        nodes: [{ id: "n1", type: "http_request", label: "API", config: { api_key: "sk-123" } }],
+        edges: [],
+      },
+    },
+  });
+  assert.equal(secretCreate.status, 422);
+
+  const cycleImport = call(store, "POST", "marketplace/templates/import", {
+    token,
+    body: {
+      schema_version: "1.0",
+      template: {
+        slug: "cyclic-tpl",
+        name: "Cyclic",
+        category: "custom",
+        definition: {
+          nodes: [
+            { id: "a", type: "transform", label: "A", config: {} },
+            { id: "b", type: "transform", label: "B", config: {} },
+          ],
+          edges: [
+            { source: "a", target: "b" },
+            { source: "b", target: "a" },
+          ],
+        },
+      },
+    },
+  });
+  assert.equal(cycleImport.status, 422);
+
+  const nonStringMetaImport = call(store, "POST", "marketplace/templates/import", {
+    token,
+    body: {
+      schema_version: "1.0",
+      template: {
+        slug: "bad-name-import",
+        name: { bad: 1 },
+        definition: {
+          nodes: [{ id: "a", type: "transform", label: "A", config: {} }],
+          edges: [],
+        },
+      },
+    },
+  });
+  assert.equal(nonStringMetaImport.status, 422);
+
+  const outerSecretImport = call(store, "POST", "marketplace/templates/import", {
+    token,
+    body: {
+      schema_version: "1.0",
+      template: {
+        slug: "outer-secret-import",
+        name: "Outer Secret",
+        api_key: "sk-outer-123",
+        definition: {
+          nodes: [{ id: "a", type: "transform", label: "A", config: {} }],
+          edges: [],
+        },
+      },
+    },
+  });
+  assert.equal(outerSecretImport.status, 422);
+
+  // Publish from existing demo workflow
+  const pubRes = call(store, "POST", "marketplace/templates/from-workflow/wf-demo-1", {
+    token,
+    body: { slug: "alerta-demo-publicada", category: "alerts", version: "1.1.0" },
+  });
+  assert.equal(pubRes.status, 201);
+  const published = pubRes.body as { id: string; slug: string; install_count: number };
+  assert.equal(published.install_count, 0);
+
+  // Install increments install_count and creates a real workflow
+  const installRes = call(store, "POST", `marketplace/templates/${published.id}/install`, {
+    token,
+    body: { name: "Flujo Instalado desde Marketplace" },
+  });
+  assert.equal(installRes.status, 201);
+  assert.equal((installRes.body as Workflow).name, "Flujo Instalado desde Marketplace");
+
+  const detailRes = call(store, "GET", `marketplace/templates/${published.id}`, { token });
+  assert.equal(detailRes.status, 200);
+  assert.equal((detailRes.body as { install_count: number }).install_count, 1);
+
+  // Export JSON bundle and import into a second tenant
+  const exportRes = call(store, "GET", `marketplace/templates/${published.id}/export`, { token });
+  assert.equal(exportRes.status, 200);
+  const bundle = exportRes.body as { schema_version: string; template: { slug: string } };
+  assert.equal(bundle.schema_version, "1.0");
+
+  const regRes = call(store, "POST", "auth/register", {
+    body: {
+      email: "tenant2@corp.com",
+      password: "Password123!",
+      org_name: "Corp Dos",
+    },
+  });
+  const token2 = (regRes.body as TokenPair).access_token;
+
+  // Cross-tenant isolation -> 404
+  assert.equal(call(store, "GET", `marketplace/templates/${published.id}`, { token: token2 }).status, 404);
+
+  const importRes = call(store, "POST", "marketplace/templates/import", {
+    token: token2,
+    body: bundle,
+  });
+  assert.equal(importRes.status, 201);
+
+  // Enforce 429 on install when active_workflows quota is reached
+  assert.equal(
+    call(store, "PATCH", "observability/quotas", { token, body: { max_active_workflows: 2 } }).status,
+    200,
+  );
+  assert.equal(
+    call(store, "POST", `marketplace/templates/${published.id}/install`, { token, body: {} }).status,
+    429,
+  );
+});
+
+

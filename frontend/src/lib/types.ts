@@ -555,3 +555,99 @@ export interface SSOAuthorizeResult {
   expires_in: number;
 }
 
+export type MarketplaceCategory = "operations" | "engineering" | "erp" | "alerts" | "custom";
+export type MarketplaceSource = "system" | "organization";
+
+export interface MarketplaceTemplate {
+  template_ref: string;
+  id: string | null;
+  org_id: string | null;
+  key: string | null;
+  slug: string;
+  source: MarketplaceSource;
+  readonly: boolean;
+  name: string;
+  description: string;
+  category: MarketplaceCategory;
+  trigger_type: Workflow["trigger_type"];
+  tags: string[];
+  version: string;
+  definition: WorkflowDefinition;
+  required_integrations: string[];
+  is_published: boolean;
+  install_count: number;
+  created_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface MarketplaceTemplateCreatePayload {
+  slug: string;
+  name: string;
+  description?: string;
+  category?: MarketplaceCategory;
+  trigger_type?: Workflow["trigger_type"];
+  tags?: string[];
+  version?: string;
+  definition: WorkflowDefinition;
+  required_integrations?: string[];
+  is_published?: boolean;
+}
+
+export interface MarketplacePublishFromWorkflowPayload {
+  slug?: string;
+  name?: string;
+  description?: string;
+  category?: MarketplaceCategory;
+  tags?: string[];
+  version?: string;
+  required_integrations?: string[];
+  is_published?: boolean;
+}
+
+export interface MarketplaceTemplateUpdatePayload {
+  name?: string;
+  description?: string;
+  category?: MarketplaceCategory;
+  trigger_type?: Workflow["trigger_type"];
+  tags?: string[];
+  version?: string;
+  definition?: WorkflowDefinition;
+  required_integrations?: string[];
+  is_published?: boolean;
+}
+
+export interface MarketplaceExportBundleTemplate {
+  slug: string;
+  name: string;
+  description: string;
+  category: MarketplaceCategory;
+  trigger_type: Workflow["trigger_type"];
+  tags: string[];
+  version: string;
+  required_integrations: string[];
+  definition: WorkflowDefinition;
+}
+
+export interface MarketplaceExportBundle {
+  schema_version: string;
+  exported_at?: string | null;
+  template: MarketplaceExportBundleTemplate;
+}
+
+export interface MarketplaceImportPayload {
+  schema_version: string;
+  exported_at?: string | null;
+  template: Record<string, unknown>;
+  is_published?: boolean;
+}
+
+export const MARKETPLACE_CATEGORY_LABELS: Record<MarketplaceCategory, string> = {
+  operations: "Operaciones",
+  engineering: "Ingeniería",
+  erp: "ERP",
+  alerts: "Alertas",
+  custom: "Personalizado",
+};
+
+

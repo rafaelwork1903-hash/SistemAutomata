@@ -239,3 +239,18 @@
   3. **Webhooks de facturación:** rechazar `payment_status == "unpaid"` en `checkout.session.completed` y degradar a `free` siempre que `status == "canceled"` en `customer.subscription.updated`.
   4. **SSO/OIDC y SSRF:** rechazar explícitamente `email_verified is False` en `id_token` y `/userinfo`, validar `nonce`/`aud`/`exp` del `id_token`, desenvolver `ip_obj.ipv4_mapped` y exigir `ip_obj.is_global` en `validate_issuer_url`.
   5. **Tailwind v3.4 y retornos externos:** usar únicamente utilidades válidas de Tailwind v3.4 (`backdrop-blur-sm`, nunca `backdrop-blur-xs`) y consumir en UI los query params de retorno (`?checkout=success|canceled`) limpiando la URL con `window.history.replaceState`.
+
+---
+
+## INC-019 — Ruta inexistente `/orgs/quotas` en E2E, coerción de tipos y bypass de secretos en metadatos de importación, y error oculto tras modal en Fase 3C (2026-12-15)
+
+- **Síntoma:** Durante la auditoría de Fase 3C (`6dd62e2`, `feat/fase-3c-template-marketplace`) se detectaron 4 problemas reales:
+  1. **Fallo garantizado en CI (`404` en test E2E):** `backend/tests/integration/test_fase3c_e2e.py` invocaba `PATCH /api/v1/orgs/quotas`, ruta inexistente — el endpoint real es `PATCH /api/v1/observability/quotas`. Como el contenedor local carecía de `.venv`/PostgreSQL, el desajuste no se detectó con `py_compile`/AST antes de abrir PR.
+  2. **Coerción silenciosa de tipos en importación JSON:** `MarketplaceService.import_template_json` (y `mock-backend.ts`) convertía metadatos con `str(raw_tpl.get("name") or "")` / `String(...)`, permitiendo objetos/números como `name: {"unexpected": "object"}` o `slug: 12345` en lugar de rechazar con `422`.
+  3. **Secretos en metadatos externos fuera de `definition`:** `validate_no_embedded_secrets` se ejecutaba solo sobre `definition` y no sobre el objeto `template` completo del bundle importado, dejando pasar claves prohibidas en la raíz de `template` (ej. `template.api_key = "sk-live-..."`).
+  4. **UX en `/workflows/marketplace`:** al pulsar **Instalar flujo** dentro del modal de vista previa/exportación y recibir `429` o `403`, el error se escribía en `error` (renderizado detrás del overlay `fixed inset-0 z-50`), quedando invisible para el usuario; además cambiar de organización no limpiaba modales/avisos previos (`INC-017`) y el modal de publicación conservaba `category`/`version`/`tags` de la apertura anterior.
+- **Regla preventiva obligatoria:**
+  1. **Verificar rutas E2E contra el router real (`grep` en `backend/app/api/v1/*.py`):** antes de dar por listo un `test_*_e2e.py` en entornos sin PostgreSQL/pytest, contrastar cada URL HTTP de prueba contra los routers reales de FastAPI.
+  2. **Validación estricta de JSON importado (tipos y objeto completo):** validar explícitamente `isinstance(val, str)` (sin coerción `str(...)`) para metadatos de texto importados y aplicar `validate_no_embedded_secrets` sobre todo el subárbol `template`, no solo sobre `definition`.
+  3. **Errores dentro de modales y limpieza al cambiar de tenant:** todo modal que dispare mutaciones (`POST`/`PATCH`/`DELETE`) debe mostrar su propio estado de error (`role="alert"`) dentro del modal; limpiar banners, confirmaciones y modales abiertos en `useEffect(..., [currentOrganization?.id])`, y validar tamaño/reseteo (`e.target.value = ""`) en `<input type="file">`.
+

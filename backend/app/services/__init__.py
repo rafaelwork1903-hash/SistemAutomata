@@ -13,6 +13,14 @@ from app.services.billing_service import (
     verify_stripe_signature,
 )
 from app.services.digest_service import DigestService
+from app.services.marketplace_service import (
+    MarketplaceConflictError,
+    MarketplaceError,
+    MarketplaceForbiddenError,
+    MarketplaceNotFoundError,
+    MarketplaceService,
+    MarketplaceValidationError,
+)
 from app.services.notification_router import DispatchResult, NotificationRouter
 from app.services.oauth_service import OAUTH_PROVIDERS, OAuthService
 from app.services.quota_service import (
@@ -54,6 +62,12 @@ __all__ = [
     "BillingValidationError",
     "DigestService",
     "DispatchResult",
+    "MarketplaceConflictError",
+    "MarketplaceError",
+    "MarketplaceForbiddenError",
+    "MarketplaceNotFoundError",
+    "MarketplaceService",
+    "MarketplaceValidationError",
     "NotificationRouter",
     "OAuthService",
     "QuotaExceededError",

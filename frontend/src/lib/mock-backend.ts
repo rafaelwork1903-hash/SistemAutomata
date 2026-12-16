@@ -10,6 +10,8 @@ import type {
   BillingSummary,
   Integration,
   LLMProfile,
+  MarketplaceCategory,
+  MarketplaceTemplate,
   MembershipDetailed,
   NotificationRead,
   OAuthProvider,
@@ -100,6 +102,7 @@ export interface MockBackendStore {
     }
   >;
   ssoConfigs: Map<string, SSOConfig>;
+  marketplaceTemplates: Map<string, MarketplaceTemplate>;
   pushSubscriptions: Map<string, { id: string; userId: string; endpoint: string }>;
   listeners: Set<RealtimeListener>;
 }
@@ -192,6 +195,189 @@ const WORKFLOW_TEMPLATES: StoredTemplate[] = [
     },
   },
 ];
+
+const SYSTEM_MARKETPLACE_META: Record<
+  string,
+  {
+    category: MarketplaceCategory;
+    tags: string[];
+    version: string;
+    required_integrations: string[];
+  }
+> = {
+  incident_to_linear: {
+    category: "alerts",
+    tags: ["alerts", "linear", "slack", "incident"],
+    version: "1.0.0",
+    required_integrations: ["linear", "slack"],
+  },
+  daily_standup_notify: {
+    category: "operations",
+    tags: ["standup", "schedule", "slack", "notifications"],
+    version: "1.0.0",
+    required_integrations: ["slack"],
+  },
+  webhook_to_slack: {
+    category: "alerts",
+    tags: ["webhook", "slack", "transform"],
+    version: "1.0.0",
+    required_integrations: ["slack"],
+  },
+  pr_review_agent: {
+    category: "engineering",
+    tags: ["github", "ai-agent", "pull-request"],
+    version: "1.0.0",
+    required_integrations: ["github", "linear"],
+  },
+};
+
+const MARKETPLACE_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])$/;
+const MARKETPLACE_CATEGORIES = new Set<MarketplaceCategory>([
+  "operations",
+  "engineering",
+  "erp",
+  "alerts",
+  "custom",
+]);
+const FORBIDDEN_SECRET_KEYS = new Set([
+  "secret",
+  "secret_envelope",
+  "client_secret",
+  "client_secret_envelope",
+  "api_key",
+  "apikey",
+  "access_token",
+  "refresh_token",
+  "password",
+  "passwd",
+  "private_key",
+  "signing_secret",
+  "webhook_secret",
+  "bearer_token",
+  "auth_token",
+]);
+
+function validateMarketplaceSecrets(val: unknown): string | null {
+  if (Array.isArray(val)) {
+    for (const item of val) {
+      const err = validateMarketplaceSecrets(item);
+      if (err) return err;
+    }
+    return null;
+  }
+  if (typeof val === "object" && val !== null) {
+    for (const [k, v] of Object.entries(val)) {
+      const lower = k.trim().toLowerCase();
+      if (
+        FORBIDDEN_SECRET_KEYS.has(lower) ||
+        lower.endsWith("_secret") ||
+        lower.endsWith("_api_key") ||
+        lower.endsWith("_access_token") ||
+        lower.endsWith("_password") ||
+        lower.endsWith("_envelope")
+      ) {
+        return `Embedded secret key '${k}' is forbidden in templates`;
+      }
+      const err = validateMarketplaceSecrets(v);
+      if (err) return err;
+    }
+    return null;
+  }
+  if (typeof val === "string") {
+    const t = val.trim();
+    if (!(t.startsWith("{{") && t.endsWith("}}"))) {
+      const l = t.toLowerCase();
+      if (l.startsWith("sk-") || l.startsWith("ghp_") || l.startsWith("xoxb-") || l.startsWith("whsec_")) {
+        return "Embedded credential token detected in template definition";
+      }
+    }
+  }
+  return null;
+}
+
+function validateMarketplaceDefinition(def: unknown): string | null {
+  if (typeof def !== "object" || def === null || Array.isArray(def)) {
+    return "Template definition must be a JSON object";
+  }
+  const obj = def as { nodes?: unknown; edges?: unknown };
+  if (!Array.isArray(obj.nodes) || obj.nodes.length === 0) {
+    return "Template definition must have at least one node";
+  }
+  const edges = Array.isArray(obj.edges) ? obj.edges : [];
+  const nodeIds: string[] = [];
+  const nodeSet = new Set<string>();
+  for (const n of obj.nodes) {
+    if (typeof n !== "object" || n === null) return "Invalid workflow node";
+    const id = String((n as { id?: unknown }).id ?? "");
+    if (!id) return "Each node must have a non-empty id";
+    if (nodeSet.has(id)) return `Duplicated node id '${id}'`;
+    nodeSet.add(id);
+    nodeIds.push(id);
+  }
+  const adj = new Map<string, string[]>();
+  for (const id of nodeIds) adj.set(id, []);
+  for (const e of edges) {
+    if (typeof e !== "object" || e === null) return "Invalid workflow edge";
+    const src = String((e as { source?: unknown }).source ?? "");
+    const tgt = String((e as { target?: unknown }).target ?? "");
+    if (!nodeSet.has(src) || !nodeSet.has(tgt)) return "Edge references unknown node";
+    if (src === tgt) return `Self-loop detected on node '${src}'`;
+    adj.get(src)?.push(tgt);
+  }
+  const state = new Map<string, number>();
+  for (const root of nodeIds) {
+    if ((state.get(root) ?? 0) !== 0) continue;
+    const stack: [string, number][] = [[root, 0]];
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const [node, idx] = top;
+      if (idx === 0) state.set(node, 1);
+      const nextList = adj.get(node) ?? [];
+      if (idx < nextList.length) {
+        top[1] = idx + 1;
+        const nxt = nextList[idx];
+        const st = state.get(nxt) ?? 0;
+        if (st === 1) return `Cycle detected at node '${nxt}'`;
+        if (st === 0) stack.push([nxt, 0]);
+      } else {
+        state.set(node, 2);
+        stack.pop();
+      }
+    }
+  }
+  return validateMarketplaceSecrets(def);
+}
+
+function serializeSystemMarketplaceTemplate(tpl: StoredTemplate): MarketplaceTemplate {
+  const meta = SYSTEM_MARKETPLACE_META[tpl.key] ?? {
+    category: "custom" as MarketplaceCategory,
+    tags: [],
+    version: "1.0.0",
+    required_integrations: [],
+  };
+  return {
+    template_ref: tpl.key,
+    id: null,
+    org_id: null,
+    key: tpl.key,
+    slug: tpl.key,
+    source: "system",
+    readonly: true,
+    name: tpl.name,
+    description: tpl.description,
+    category: meta.category,
+    trigger_type: tpl.trigger_type,
+    tags: [...meta.tags],
+    version: meta.version,
+    definition: structuredClone(tpl.definition),
+    required_integrations: [...meta.required_integrations],
+    is_published: true,
+    install_count: 0,
+    created_by: null,
+    created_at: null,
+    updated_at: null,
+  };
+}
 
 const OAUTH_PROVIDERS: OAuthProvider[] = [
   { provider: "github", authorize_url: "https://github.com/login/oauth/authorize", default_scopes: ["repo", "read:user"], supports_refresh: false, configured: false },
@@ -486,6 +672,40 @@ function seedDemoData(store: MockBackendStore) {
     created_at: ts,
     updated_at: ts,
   });
+
+  const tplDemoId = "tpl-demo-erp-1";
+  store.marketplaceTemplates.set(tplDemoId, {
+    template_ref: tplDemoId,
+    id: tplDemoId,
+    org_id: orgId,
+    key: null,
+    slug: "conciliacion-odoo-hitl",
+    source: "organization",
+    readonly: false,
+    name: "Conciliación Odoo + Aprobación HITL",
+    description: "Flujo organizacional estándar para validar asientos contables en Odoo y notificar a #finanzas.",
+    category: "erp",
+    trigger_type: "manual",
+    tags: ["odoo", "finanzas", "hitl"],
+    version: "1.2.0",
+    definition: {
+      nodes: [
+        { id: "trigger", type: "manual_trigger", label: "Inicio manual", config: {}, position: { x: 0, y: 0 } },
+        { id: "odoo_sync", type: "odoo_action", label: "Leer facturas Odoo", config: { model: "account.move" }, position: { x: 240, y: 0 } },
+        { id: "slack_notify", type: "slack_message", label: "Resumen #finanzas", config: { channel: "#finanzas", text: "Conciliación lista" }, position: { x: 480, y: 0 } },
+      ],
+      edges: [
+        { source: "trigger", target: "odoo_sync" },
+        { source: "odoo_sync", target: "slack_notify" },
+      ],
+    },
+    required_integrations: ["odoo", "slack"],
+    is_published: true,
+    install_count: 4,
+    created_by: userId,
+    created_at: ts,
+    updated_at: ts,
+  });
 }
 
 export function createMockBackendStore(): MockBackendStore {
@@ -505,6 +725,7 @@ export function createMockBackendStore(): MockBackendStore {
     sandboxRuns: new Map(),
     billingSubscriptions: new Map(),
     ssoConfigs: new Map(),
+    marketplaceTemplates: new Map(),
     pushSubscriptions: new Map(),
     listeners: new Set(),
   };
@@ -2067,6 +2288,313 @@ export function dispatchApiRequest(
       };
       store.ssoConfigs.set(orgId, updated);
       return { status: 200, body: updated };
+    }
+  }
+
+  // ---------------- WORKFLOW MARKETPLACE (FASE 3C) ----------------
+  if (resource === "marketplace") {
+    const membership = [...store.memberships.values()].find(
+      (m) => m.org_id === orgId && m.user_id === session.userId,
+    );
+    const role = membership?.role ?? "VIEWER";
+    const isAdmin = role === "OWNER" || role === "ADMIN";
+    const isMemberOrHigher = role !== "VIEWER";
+
+    const findOrgTemplate = (ref: string): MarketplaceTemplate | undefined =>
+      [...store.marketplaceTemplates.values()].find(
+        (t) => t.org_id === orgId && (t.id === ref || t.slug === ref),
+      );
+
+    // GET /marketplace/templates
+    if (seg[1] === "templates" && seg.length === 2 && method === "GET") {
+      const includeUnpublished = req.query.get("include_unpublished") === "true";
+      if (includeUnpublished && !isAdmin) {
+        return { status: 403, body: { detail: "Only ADMIN or OWNER may inspect unpublished templates" } };
+      }
+      const category = (req.query.get("category") ?? "").trim().toLowerCase();
+      const search = (req.query.get("search") ?? "").trim().toLowerCase();
+      const source = (req.query.get("source") ?? "all").trim().toLowerCase();
+
+      const items: MarketplaceTemplate[] = [];
+      if (source === "all" || source === "organization") {
+        for (const tpl of store.marketplaceTemplates.values()) {
+          if (tpl.org_id !== orgId) continue;
+          if (!tpl.is_published && !includeUnpublished) continue;
+          items.push(structuredClone(tpl));
+        }
+      }
+      if (source === "all" || source === "system") {
+        for (const sys of WORKFLOW_TEMPLATES) {
+          items.push(serializeSystemMarketplaceTemplate(sys));
+        }
+      }
+      const filtered = items.filter((item) => {
+        if (category && item.category !== category) return false;
+        if (search) {
+          const hay = `${item.name} ${item.description} ${item.slug} ${item.tags.join(" ")}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+      return { status: 200, body: filtered };
+    }
+
+    // POST /marketplace/templates
+    if (seg[1] === "templates" && seg.length === 2 && method === "POST") {
+      if (!isAdmin) return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+      const slug = String(body.slug ?? "").trim();
+      if (!MARKETPLACE_SLUG_RE.test(slug)) {
+        return { status: 422, body: { detail: "Slug must be 2-80 lowercase alphanumeric/hyphen chars" } };
+      }
+      if (WORKFLOW_TEMPLATES.some((t) => t.key === slug) || findOrgTemplate(slug)) {
+        return { status: 409, body: { detail: `Template slug '${slug}' already exists` } };
+      }
+      const name = String(body.name ?? "").trim();
+      if (!name) return { status: 422, body: { detail: "Template name is required" } };
+      const category = String(body.category ?? "custom").trim().toLowerCase() as MarketplaceCategory;
+      if (!MARKETPLACE_CATEGORIES.has(category)) {
+        return { status: 422, body: { detail: `Unsupported category: ${category}` } };
+      }
+      const defErr = validateMarketplaceDefinition(body.definition);
+      if (defErr) return { status: 422, body: { detail: defErr } };
+      const ts = nowIso();
+      const id = makeId();
+      const tpl: MarketplaceTemplate = {
+        template_ref: id,
+        id,
+        org_id: orgId,
+        key: null,
+        slug,
+        source: "organization",
+        readonly: false,
+        name,
+        description: String(body.description ?? "").trim(),
+        category,
+        trigger_type: (typeof body.trigger_type === "string" ? body.trigger_type : "manual") as Workflow["trigger_type"],
+        tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean) : [],
+        version: String(body.version ?? "1.0.0").trim() || "1.0.0",
+        definition: structuredClone(body.definition) as WorkflowDefinition,
+        required_integrations: Array.isArray(body.required_integrations)
+          ? body.required_integrations.map((r) => String(r).trim().toLowerCase()).filter(Boolean)
+          : [],
+        is_published: body.is_published !== undefined ? Boolean(body.is_published) : true,
+        install_count: 0,
+        created_by: session.userId,
+        created_at: ts,
+        updated_at: ts,
+      };
+      store.marketplaceTemplates.set(id, tpl);
+      return { status: 201, body: structuredClone(tpl) };
+    }
+
+    // POST /marketplace/templates/from-workflow/{workflow_id}
+    if (seg[1] === "templates" && seg[2] === "from-workflow" && seg[3] && method === "POST") {
+      if (!isAdmin) return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+      const wf = store.workflows.get(seg[3]);
+      if (!wf || wf.org_id !== orgId) {
+        return { status: 404, body: { detail: "Workflow not found" } };
+      }
+      const name = String(body.name ?? wf.name).trim();
+      const rawSlug = typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : slugify(name);
+      if (!MARKETPLACE_SLUG_RE.test(rawSlug)) {
+        return { status: 422, body: { detail: "Invalid template slug" } };
+      }
+      if (WORKFLOW_TEMPLATES.some((t) => t.key === rawSlug) || findOrgTemplate(rawSlug)) {
+        return { status: 409, body: { detail: `Template slug '${rawSlug}' already exists` } };
+      }
+      const defErr = validateMarketplaceDefinition(wf.definition);
+      if (defErr) return { status: 422, body: { detail: defErr } };
+      const category = String(body.category ?? "custom").trim().toLowerCase() as MarketplaceCategory;
+      const ts = nowIso();
+      const id = makeId();
+      const tpl: MarketplaceTemplate = {
+        template_ref: id,
+        id,
+        org_id: orgId,
+        key: null,
+        slug: rawSlug,
+        source: "organization",
+        readonly: false,
+        name,
+        description: body.description !== undefined ? String(body.description) : (wf.description ?? ""),
+        category: MARKETPLACE_CATEGORIES.has(category) ? category : "custom",
+        trigger_type: wf.trigger_type,
+        tags: Array.isArray(body.tags) ? body.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean) : [],
+        version: String(body.version ?? "1.0.0").trim() || "1.0.0",
+        definition: structuredClone(wf.definition),
+        required_integrations: Array.isArray(body.required_integrations)
+          ? body.required_integrations.map((r) => String(r).trim().toLowerCase()).filter(Boolean)
+          : [],
+        is_published: body.is_published !== undefined ? Boolean(body.is_published) : true,
+        install_count: 0,
+        created_by: session.userId,
+        created_at: ts,
+        updated_at: ts,
+      };
+      store.marketplaceTemplates.set(id, tpl);
+      return { status: 201, body: structuredClone(tpl) };
+    }
+
+    // POST /marketplace/templates/import
+    if (seg[1] === "templates" && seg[2] === "import" && seg.length === 3 && method === "POST") {
+      if (!isAdmin) return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+      if (body.schema_version !== "1.0") {
+        return { status: 422, body: { detail: "Unsupported schema_version; expected '1.0'" } };
+      }
+      if (typeof body.template !== "object" || body.template === null || Array.isArray(body.template)) {
+        return { status: 422, body: { detail: "Import bundle must contain a 'template' object" } };
+      }
+      const rawTpl = body.template as Record<string, unknown>;
+      const outerSecretErr = validateMarketplaceSecrets(rawTpl);
+      if (outerSecretErr) return { status: 422, body: { detail: outerSecretErr } };
+      if (typeof rawTpl.name !== "string" || !rawTpl.name.trim()) {
+        return { status: 422, body: { detail: "Template 'name' must be a non-empty string" } };
+      }
+      for (const fieldName of ["slug", "description", "category", "trigger_type", "version"] as const) {
+        const v = rawTpl[fieldName];
+        if (v !== undefined && v !== null && typeof v !== "string") {
+          return { status: 422, body: { detail: `Template '${fieldName}' must be a string` } };
+        }
+      }
+      const slug = (typeof rawTpl.slug === "string" ? rawTpl.slug.trim() : "") || slugify(rawTpl.name);
+      if (!MARKETPLACE_SLUG_RE.test(slug)) {
+        return { status: 422, body: { detail: "Invalid template slug" } };
+      }
+      if (WORKFLOW_TEMPLATES.some((t) => t.key === slug) || findOrgTemplate(slug)) {
+        return { status: 409, body: { detail: `Template slug '${slug}' already exists` } };
+      }
+      const defErr = validateMarketplaceDefinition(rawTpl.definition);
+      if (defErr) return { status: 422, body: { detail: defErr } };
+      const category = String(rawTpl.category ?? "custom").trim().toLowerCase() as MarketplaceCategory;
+      const ts = nowIso();
+      const id = makeId();
+      const tpl: MarketplaceTemplate = {
+        template_ref: id,
+        id,
+        org_id: orgId,
+        key: null,
+        slug,
+        source: "organization",
+        readonly: false,
+        name: rawTpl.name.trim(),
+        description: String(rawTpl.description ?? "").trim(),
+        category: MARKETPLACE_CATEGORIES.has(category) ? category : "custom",
+        trigger_type: (typeof rawTpl.trigger_type === "string" ? rawTpl.trigger_type : "manual") as Workflow["trigger_type"],
+        tags: Array.isArray(rawTpl.tags) ? rawTpl.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean) : [],
+        version: String(rawTpl.version ?? "1.0.0").trim() || "1.0.0",
+        definition: structuredClone(rawTpl.definition) as WorkflowDefinition,
+        required_integrations: Array.isArray(rawTpl.required_integrations)
+          ? rawTpl.required_integrations.map((r) => String(r).trim().toLowerCase()).filter(Boolean)
+          : [],
+        is_published: body.is_published !== undefined ? Boolean(body.is_published) : true,
+        install_count: 0,
+        created_by: session.userId,
+        created_at: ts,
+        updated_at: ts,
+      };
+      store.marketplaceTemplates.set(id, tpl);
+      return { status: 201, body: structuredClone(tpl) };
+    }
+
+    // Routes targeting /marketplace/templates/{ref}[/install|/export]
+    if (seg[1] === "templates" && seg[2]) {
+      const ref = seg[2];
+      const sys = WORKFLOW_TEMPLATES.find((t) => t.key === ref);
+      const orgTpl = sys ? undefined : findOrgTemplate(ref);
+
+      if (seg.length === 3 && method === "GET") {
+        if (sys) return { status: 200, body: serializeSystemMarketplaceTemplate(sys) };
+        if (!orgTpl || (!orgTpl.is_published && !isAdmin)) {
+          return { status: 404, body: { detail: "Workflow template not found" } };
+        }
+        return { status: 200, body: structuredClone(orgTpl) };
+      }
+
+      if (seg.length === 3 && method === "PATCH") {
+        if (!isAdmin) return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+        if (sys) return { status: 403, body: { detail: "Built-in system templates are read-only" } };
+        if (!orgTpl) return { status: 404, body: { detail: "Workflow template not found" } };
+        if (body.definition !== undefined) {
+          const defErr = validateMarketplaceDefinition(body.definition);
+          if (defErr) return { status: 422, body: { detail: defErr } };
+          orgTpl.definition = structuredClone(body.definition) as WorkflowDefinition;
+        }
+        if (typeof body.name === "string" && body.name.trim()) orgTpl.name = body.name.trim();
+        if (typeof body.description === "string") orgTpl.description = body.description.trim();
+        if (typeof body.version === "string" && body.version.trim()) orgTpl.version = body.version.trim();
+        if (typeof body.is_published === "boolean") orgTpl.is_published = body.is_published;
+        if (Array.isArray(body.tags)) {
+          orgTpl.tags = body.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean);
+        }
+        orgTpl.updated_at = nowIso();
+        return { status: 200, body: structuredClone(orgTpl) };
+      }
+
+      if (seg.length === 3 && method === "DELETE") {
+        if (!isAdmin) return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+        if (sys) return { status: 403, body: { detail: "Built-in system templates cannot be deleted" } };
+        if (!orgTpl || !orgTpl.id) return { status: 404, body: { detail: "Workflow template not found" } };
+        store.marketplaceTemplates.delete(orgTpl.id);
+        return { status: 204 };
+      }
+
+      if (seg.length === 4 && seg[3] === "install" && method === "POST") {
+        if (!isMemberOrHigher) {
+          return { status: 403, body: { detail: "Requires role MEMBER or higher" } };
+        }
+        const resolved = sys ? serializeSystemMarketplaceTemplate(sys) : orgTpl;
+        if (!resolved || (!resolved.is_published && !isAdmin)) {
+          return { status: 404, body: { detail: "Workflow template not found" } };
+        }
+        const quotaErr = checkMockQuota(store, orgId, "workflows");
+        if (quotaErr) return quotaErr;
+
+        const ts = nowIso();
+        const wf: Workflow = {
+          id: makeId(),
+          org_id: orgId,
+          name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : resolved.name,
+          description: resolved.description,
+          definition: structuredClone(resolved.definition),
+          trigger_type: resolved.trigger_type,
+          is_active: true,
+          version: 1,
+          created_by: session.userId,
+          created_at: ts,
+          updated_at: ts,
+        };
+        store.workflows.set(wf.id, wf);
+        if (orgTpl) {
+          orgTpl.install_count += 1;
+          orgTpl.updated_at = ts;
+        }
+        return { status: 201, body: wf };
+      }
+
+      if (seg.length === 4 && seg[3] === "export" && method === "GET") {
+        const resolved = sys ? serializeSystemMarketplaceTemplate(sys) : orgTpl;
+        if (!resolved || (!resolved.is_published && !isAdmin)) {
+          return { status: 404, body: { detail: "Workflow template not found" } };
+        }
+        return {
+          status: 200,
+          body: {
+            schema_version: "1.0",
+            exported_at: nowIso(),
+            template: {
+              slug: resolved.slug,
+              name: resolved.name,
+              description: resolved.description,
+              category: resolved.category,
+              trigger_type: resolved.trigger_type,
+              tags: [...resolved.tags],
+              version: resolved.version,
+              required_integrations: [...resolved.required_integrations],
+              definition: structuredClone(resolved.definition),
+            },
+          },
+        };
+      }
     }
   }
 

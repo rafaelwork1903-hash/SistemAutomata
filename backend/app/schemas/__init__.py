@@ -32,6 +32,16 @@ from app.schemas.integration import (
     IntegrationTestResult,
     IntegrationUpdate,
 )
+from app.schemas.marketplace import (
+    MarketplaceExportBundle,
+    MarketplaceExportBundleTemplate,
+    MarketplaceImportRequest,
+    MarketplaceInstallRequest,
+    MarketplacePublishFromWorkflowRequest,
+    MarketplaceTemplateCreate,
+    MarketplaceTemplateRead,
+    MarketplaceTemplateUpdate,
+)
 from app.schemas.notification import (
     MarkReadRequest,
     NotificationList,
@@ -105,6 +115,14 @@ __all__ = [
     "IntegrationUpdate",
     "LoginRequest",
     "MarkReadRequest",
+    "MarketplaceExportBundle",
+    "MarketplaceExportBundleTemplate",
+    "MarketplaceImportRequest",
+    "MarketplaceInstallRequest",
+    "MarketplacePublishFromWorkflowRequest",
+    "MarketplaceTemplateCreate",
+    "MarketplaceTemplateRead",
+    "MarketplaceTemplateUpdate",
     "MemberInvite",
     "MembershipDetailed",
     "MembershipRead",

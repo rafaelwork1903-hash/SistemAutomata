@@ -3,8 +3,8 @@
 > **Regla obligatoria:** Todo agente que trabaje en este repositorio **DEBE** leer este archivo al comenzar y actualizarlo antes de hacer `git push`.
 
 **Última actualización:** 2026-12-15  
-**Rama principal:** `main` (Fase 1, Fase 2 y Fase 3A mergeadas en `50bbc4c`; Fase 3B auditada y corregida en `feat/fase-3b-billing-sso`, lista para `git push`/PR/CI)
-**Estado general:** **Fase 1, Fase 2 (2A + 2B + 2C) y Fase 3A mergeadas en `main`. Fase 3B (Planes/Facturación Stripe + SSO/OIDC Enterprise) completada y auditada en `feat/fase-3b-billing-sso`**. Siguiente hito en cola: **Fase 3C — Marketplace Interno de Plantillas de Workflows (Catálogo, Publicación/Clonado, Versionado y Export/Import JSON con RLS)**.
+**Rama principal:** `main` (Fase 1, Fase 2, Fase 3A y Fase 3B mergeadas en `fecf7b3`; Fase 3C auditada en `feat/fase-3c-template-marketplace`)
+**Estado general:** **Fase 1, Fase 2 (2A + 2B + 2C), Fase 3A y Fase 3B (Stripe + SSO/OIDC) mergeadas en `main` (`fecf7b3`). Fase 3C — Marketplace Interno de Plantillas de Workflows auditada y corregida en `feat/fase-3c-template-marketplace` (lista para `git push`, PR y CI PostgreSQL + Redis). Siguiente en cola: Fase 3D (Explorador de Auditoría/Cumplimiento y Consola Operativa de Webhooks DLQ/Digests).**
 
 ---
 
@@ -21,8 +21,9 @@
 | **Fase 2B** | Flujos OAuth2 completos (GitHub, Slack, Linear, Google/Gmail) | ✅ Completado (PR #7 mergeado) | 100% |
 | **Fase 2C** | Sandbox Docker efímero para Agente Programador (clonar repo, tests/lint antes de Draft PR) | ✅ Completado (PR #8 mergeado) | 100% |
 | **Fase 3A** | Observabilidad (OpenTelemetry + métricas operativas) y cuotas/límites por organización | ✅ Completado (mergeado en `main`) | 100% |
-| **Fase 3B** | Planes y facturación Stripe + SSO/OIDC Enterprise por organización | ✅ Completado y auditado (`feat/fase-3b-billing-sso`, listo para push/PR) | 100% |
-| **Fase 3C** | Marketplace interno de plantillas de workflows (catálogo organizacional, publicación/clonado, versionado y export/import JSON) | ⏳ En cola (`feat/fase-3c-template-marketplace`) | 0% |
+| **Fase 3B** | Planes y facturación Stripe + SSO/OIDC Enterprise por organización | ✅ Completado (mergeado en `main`, `fecf7b3`) | 100% |
+| **Fase 3C** | Marketplace interno de plantillas de workflows (catálogo organizacional, publicación/clonado, versionado y export/import JSON) | ✅ Completado (auditado y corregido) | 100% |
+| **Fase 3D** | Explorador de Auditoría/Cumplimiento (`AuditLog` + exportación CSV/JSON) y Consola Operativa de Webhooks DLQ & Digests | ⏳ En cola | 0% |
 
 ---
 
@@ -105,19 +106,55 @@
 
 ---
 
-## Próxima Tarea en Cola — Fase 3C: Marketplace Interno de Plantillas de Workflows (Catálogo, Publicación/Clonado, Versionado y Export/Import JSON con RLS)
+## Próxima Tarea en Cola — Fase 3D: Explorador de Auditoría/Cumplimiento (`AuditLog` + Exportación CSV/JSON) y Consola Operativa de Webhooks DLQ & Digests
 
-> **Rama de trabajo:** `feat/fase-3c-template-marketplace` (crear desde `main` **después** de mergear el PR de Fase 3B — **NO** reutilizar ramas ya mergeadas ni pushear directo a `main`)  
-> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-018`) y, para cualquier cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`, `metadata.json` ni modificar `package.json` raíz con `"workspaces"`**, **mantener `API_BASE` con default `"http://localhost:8000"`**, **usar solo clases válidas de Tailwind v3.4** (`backdrop-blur-sm`, nunca `backdrop-blur-xs`), y **no escribir "Auditado" por cuenta propia**.
+> **Rama de trabajo:** `feat/fase-3d-audit-compliance-ops` (crear desde `main` actualizado tras mergear Fase 3C)  
+> **Reglas obligatorias:** Leer `AGENTS.md`, `docs/LESSONS_LEARNED.md` (`INC-001` a `INC-019`) y, para todo cambio en `frontend/`, aplicar `/modern-web-guidance` y `.agents/skills/frontend-hito-verification/SKILL.md`. **No borrar ningún ítem del checklist**, **no subir `bun.lock`, `metadata.json` ni `package.json` raíz con `"workspaces"`**, **mantener `API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"`**, **usar solo utilidades válidas de Tailwind v3.4**, y **no automarcar "Auditado"**.
+
+### Parte 1 — Servicio y Endpoints de Auditoría y Cumplimiento (`/api/v1/audit`, RLS + RBAC)
+- [ ] **[NEW]** `backend/app/schemas/audit.py` y **[NEW]** `backend/app/services/audit_query_service.py` (`from __future__ import annotations`, exportados en `schemas/__init__.py` y `services/__init__.py`):
+  - `AuditLogRead` + `AuditLogPage` (`items`, `total`, `limit`, `offset`) y `AuditSummaryRead` (conteos por `action` / `resource_type` / `actor_type` en ventana configurable `hours` `1..720`).
+  - `AuditQueryService(session, org_id)`:
+    - Consulta estricta filtrada por `AuditLog.org_id == org_id` (defensa en profundidad sobre RLS de `audit_logs`) con filtros combinables: `action`, `resource_type`, `actor_type` (`user` | `agent` | `system` | `webhook`), `actor_user_id`, `search` (por `action`, `resource_type`, o coincidencia textual en `resource_id`/`data`), `date_from`, `date_to`, `limit` (`1..200`, default `50`) y `offset` (`>= 0`).
+    - **Exportación segura CSV / JSON:** `export_logs(..., fmt="csv" | "json", max_rows=5000)`:
+      - `json`: devuelve arreglo JSON limpio con `created_at` ISO-8601 UTC.
+      - `csv`: sanitizar obligatoriamente toda celda textual que comience por `=`, `+`, `-`, `@`, `\t` o `\r` (prefijo `'`) contra inyección de fórmulas en Excel/Sheets, y fijar `Content-Disposition: attachment; filename="audit-logs-<org_id>.csv"`.
+      - Toda exportación DEBE registrar un evento inmutable `record_audit(..., action="audit.exported", resource_type="audit_log", data={"format": fmt, "row_count": len(rows)})`.
+- [ ] **[NEW]** `backend/app/api/v1/audit.py` (registrado en `backend/app/api/v1/router.py`):
+  - `GET /api/v1/audit/logs` (`Depends(require_admin)`, `AuditLogPage`)
+  - `GET /api/v1/audit/summary` (`Depends(require_admin)`, `AuditSummaryRead`)
+  - `GET /api/v1/audit/export` (`Depends(require_admin)`, query `fmt: Literal["csv", "json"] = "csv"`, mismos filtros -> `StreamingResponse` / `Response` con media type `text/csv; charset=utf-8` o `application/json`).
+
+### Parte 2 — Configuración Segura de Digest Programado (`/api/v1/orgs/digest/config`)
+- [ ] `backend/app/schemas/org.py` (o `observability.py`) y `backend/app/api/v1/orgs.py`:
+  - `GET /api/v1/orgs/digest/config` (`Depends(require_admin)`): devuelve `{enabled, frequency, channels, last_sent_at}` normalizado desde `org.settings.get("digest", {})`.
+  - `PATCH /api/v1/orgs/digest/config` (`Depends(require_admin)`): valida `enabled: StrictBool`, `frequency: Literal["daily", "weekly"]`, `channels: list[Literal["in_app", "email", "slack"]]` (al menos 1 canal si `enabled=True`, else `422`), actualiza `org.settings` asignando un dict nuevo de primer nivel (`INC-011`) y registra `record_audit(..., action="digest.config_updated", ...)`.
+
+### Parte 3 — Frontend Administrativo (`/settings/audit` y `/settings/webhooks`)
+- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, **[NEW]** `frontend/src/app/(operativo)/settings/audit/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/settings/webhooks/page.tsx` (+ soporte completo en `mock-backend.ts` y `mock-backend.test.ts` bajo guarda `INC-016`):
+  - **`/settings/audit` (Auditoría y Cumplimiento):** resumen de actividad, filtros (`action`, `resource_type`, `actor_type`, `search`, rango de fechas), tabla paginada con inspector expandible de `data` JSON, y botones **Exportar CSV** / **Exportar JSON** autenticados vía `fetch` + `Authorization: Bearer` + `Blob` (nunca tokens en URL). Manejo limpio de `403` para `MEMBER`/`VIEWER` y limpieza de estado al cambiar de organización (`INC-017`, `INC-019`).
+  - **`/settings/webhooks` (DLQ de Webhooks y Digests):** listado paginado de `GET /api/v1/webhooks/dlq` con filtro por `status` (`pending` | `retrying` | `delivered` | `dead_letter` | `discarded`) y `provider`, botones **"Reintentar"** (`POST /api/v1/webhooks/dlq/{id}/retry`) y **"Descartar"** (`DELETE /api/v1/webhooks/dlq/{id}`) con confirmación inline, más tarjeta **"Digests Programados"** conectada a `GET`/`PATCH /api/v1/orgs/digest/config` y botón **"Enviar digest ahora"** (`POST /api/v1/orgs/digest/send`).
+
+### Parte 4 — Pruebas y Verificación Obligatoria (0 errores / 0 warnings)
+- [ ] **[NEW]** `backend/tests/unit/test_fase3d_audit_ops.py`: unit tests para filtros `AuditQueryService`, sanitización anti-CSV-formula-injection (`=CMD`, `+1`, `-1`, `@SUM`), JSONB dict nuevo en `digest/config` (`INC-011`) y validación de canales vacíos (`422`).
+- [ ] **[NEW]** `backend/tests/integration/test_fase3d_e2e.py`: E2E contra PostgreSQL + RLS verificando RBAC (`VIEWER`/`MEMBER` -> `403`, `ADMIN`/`OWNER` -> `200`), filtros combinados en `/api/v1/audit/logs`, exportación CSV/JSON + creación de `audit.exported`, `GET`/`PATCH /api/v1/orgs/digest/config` + `AuditLog`, y aislamiento RLS estricto entre `tenant` y `second_tenant`.
+- [ ] Verificar backend (`ruff check .`, `pytest tests/unit -v`, `pytest tests/integration --collect-only -q` o AST/lint si no hay `.venv` local + contrastar todas las rutas E2E contra routers reales por `INC-019`) y frontend (`npm ci --dry-run`, `npm run typecheck`, `npm run lint`, `NODE_ENV=production npm run build`, `npx tsx --test frontend/src/lib/mock-backend.test.ts` + inspección Chromium `playwright-cli` en `/settings/audit` y `/settings/webhooks`).
+
+---
+
+## Checklist — Fase 3C (Completado y Auditado)
+
+> **Rama de trabajo:** `feat/fase-3c-template-marketplace` (auditada y corregida sobre `6dd62e2`, lista para `git push`, PR contra `main` y CI)  
+> **Nota:** Auditado el 2026-12-15 (`INC-019`); corregida ruta E2E `PATCH /api/v1/observability/quotas` (antes `/api/v1/orgs/quotas`), validación estricta de tipos y escaneo de secretos en metadatos raíz de `import_template_json` / `mock-backend.ts`, error visible dentro del modal de vista previa al fallar instalación (`429`/`403`), reseteo de estado al cambiar de organización o reabrir modales y validación de tamaño de archivo `.json` en `/workflows/marketplace`.
 
 ### Parte 1 — Modelo de Datos + Migración Alembic `0005` + RLS
-- [ ] **[NEW]** `backend/app/db/models/marketplace.py` (exportado en `backend/app/db/models/__init__.py` + migración Alembic idempotente `backend/alembic/versions/0005_workflow_templates.py` con `down_revision = "0004"`, `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()` + `"workflow_templates"` en `RLS_TABLES` de `backend/app/db/rls.py`):
+- [x] **[NEW]** `backend/app/db/models/marketplace.py` (exportado en `backend/app/db/models/__init__.py` + migración Alembic idempotente `backend/alembic/versions/0005_workflow_templates.py` con `down_revision = "0004"`, `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()` + `"workflow_templates"` en `RLS_TABLES` de `backend/app/db/rls.py`):
   - `WorkflowTemplate` (`workflow_templates`, `OrgScopedMixin`, `TimestampMixin`):
     - `slug: str` (único por `(org_id, slug)`, validado `[a-z0-9-]+`, 2–80 chars), `name: str`, `description: str`, `category: str` (`operations` | `engineering` | `erp` | `alerts` | `custom`), `tags: list[str]` (JSONB), `version: str` (semver simple ej. `"1.0.0"`), `definition: dict` (JSONB validado como DAG acíclico con el mismo validador de `Workflow`), `required_integrations: list[str]` (JSONB, ej. `["linear", "slack"]`), `is_published: bool` (default `True`), `install_count: int` (default `0`), `created_by: UUID | None` (FK a `users.id` `ON DELETE SET NULL`).
     - **Seguridad estricta:** nunca almacenar secretos, API keys ni `secret_envelope` dentro de `definition`; sanitizar/rechazar claves prohibidas (`secret`, `api_key`, `access_token`, `password`) en `config` al publicar o importar.
 
 ### Parte 2 — Servicio Marketplace (`MarketplaceService`)
-- [ ] **[NEW]** `backend/app/services/marketplace_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
+- [x] **[NEW]** `backend/app/services/marketplace_service.py` (`from __future__ import annotations`, exportado en `backend/app/services/__init__.py`):
   - **Catálogo unificado:** `list_templates(org_id, *, category=None, search=None, include_system=True, include_unpublished=False)` combina las plantillas built-in del sistema (`backend/app/workflows/templates.py`, marcadas con `source="system"`, solo lectura) y las plantillas de la organización (`source="organization"`, filtradas explícitamente por `org_id` + RLS).
   - `create_template(org_id, payload, *, actor_user_id)` y `publish_from_workflow(org_id, workflow_id, metadata, *, actor_user_id)`: valida DAG acíclico (`validate_dag`), valida ausencia de secretos embebidos en nodos, persiste `WorkflowTemplate` y registra `record_audit(..., action="marketplace.template_published", resource_type="workflow_template", resource_id=tpl.id)`.
   - `update_template(org_id, template_id, payload, *, actor_user_id)` y `delete_template(org_id, template_id, *, actor_user_id)`: filtro explícito `org_id`, actualización segura de JSONB (dict/list nuevos por `INC-011`) y `record_audit` (`marketplace.template_updated` / `marketplace.template_deleted`).
@@ -125,7 +162,7 @@
   - `export_template_json(org_id, template_id)` e `import_template_json(org_id, bundle, *, actor_user_id)`: exporta/importa un bundle JSON versionado (`schema_version: "1.0"`) validando DAG, tamaño máximo y ausencia de secretos.
 
 ### Parte 3 — Endpoints API v1 (`/api/v1/marketplace`)
-- [ ] **[NEW]** `backend/app/schemas/marketplace.py` y `backend/app/api/v1/marketplace.py` (registrados en `schemas/__init__.py` y `router.py`):
+- [x] **[NEW]** `backend/app/schemas/marketplace.py` y `backend/app/api/v1/marketplace.py` (registrados en `schemas/__init__.py` y `router.py`):
   - `GET /api/v1/marketplace/templates` (`Depends(get_tenant_context)`): lista catálogo unificado (filtros `category`, `search`, `source=all|system|organization`; solo `ADMIN`/`OWNER` pueden pasar `include_unpublished=true`).
   - `GET /api/v1/marketplace/templates/{template_ref}` (`Depends(get_tenant_context)`): detalle de una plantilla de sistema (por `key`) o de la org (por `UUID`/`slug`, `404` fuera de la org).
   - `POST /api/v1/marketplace/templates` (`Depends(require_admin)`, `status_code=201`): crea/publica plantilla organizacional.
@@ -136,17 +173,17 @@
   - `GET /api/v1/marketplace/templates/{template_id}/export` (`Depends(get_tenant_context)`) y `POST /api/v1/marketplace/templates/import` (`Depends(require_admin)`, `status_code=201`): export/import JSON portable.
 
 ### Parte 4 — Frontend (`/workflows/marketplace`)
-- [ ] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, `frontend/src/app/(operativo)/workflows/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/workflows/marketplace/page.tsx` (+ soporte en `mock-backend.ts` y `mock-backend.test.ts` respetando guarda de entorno `INC-016`):
+- [x] `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, `frontend/src/app/(operativo)/workflows/page.tsx` y **[NEW]** `frontend/src/app/(operativo)/workflows/marketplace/page.tsx` (+ soporte en `mock-backend.ts` y `mock-backend.test.ts` respetando guarda de entorno `INC-016`):
   - Galería interactiva de **Marketplace de Plantillas**: búsqueda, filtro por categoría (`operations`, `engineering`, `erp`, `alerts`, `custom`) y origen (`Sistema` vs `Organización`), tarjetas con versión, integraciones requeridas, contador de instalaciones y botón **"Instalar flujo"** (redirigiendo con `useRouter().push(...)` al editor `/workflows/[id]`, nunca `window.location.href`).
   - Acciones administrativas (visibles/habilitadas para `ADMIN`/`OWNER`, manejo limpio de `403` sin romper a `MEMBER`/`VIEWER` por `INC-014`): publicar plantilla desde un workflow existente, importar JSON validado (`typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)`), exportar JSON y eliminar plantilla propia.
 
 ### Parte 5 — Pruebas y Verificación Obligatoria
-- [ ] **[NEW]** `backend/tests/unit/test_fase3c_marketplace.py` — Tests unitarios: validación de DAG cíclico rechazado, bloqueo de secretos embebidos en nodos (`api_key`/`password`/`access_token`), generación y validación de bundle Export/Import JSON, slug inválido, e incremento de `install_count`.
-- [ ] **[NEW]** `backend/tests/integration/test_fase3c_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`VIEWER` → `403` en `POST`/`PATCH`/`DELETE`/`install`, `MEMBER` → `200` listar / `201` instalar / `403` publicar, `ADMIN`/`OWNER` → `201`/`200`/`204`), publicación desde un `Workflow` real + `AuditLog`, instalación creando `Workflow` real + bloqueo **`429 Too Many Requests`** al alcanzar `max_active_workflows`, ciclo Export → Import JSON, y aislamiento RLS estricto entre `tenant` y `second_tenant` (`404`).
-- [ ] Verificación obligatoria **0 errores / 0 warnings**:
-  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only -q` (o chequeo AST/estático si no hay `.venv` local; CI ejecuta la suite completa).
+- [x] **[NEW]** `backend/tests/unit/test_fase3c_marketplace.py` — Tests unitarios: validación de DAG cíclico rechazado, bloqueo de secretos embebidos en nodos (`api_key`/`password`/`access_token`), generación y validación de bundle Export/Import JSON, slug inválido, e incremento de `install_count`.
+- [x] **[NEW]** `backend/tests/integration/test_fase3c_e2e.py` — Tests E2E contra PostgreSQL + RLS: RBAC (`VIEWER` → `403` en `POST`/`PATCH`/`DELETE`/`install`, `MEMBER` → `200` listar / `201` instalar / `403` publicar, `ADMIN`/`OWNER` → `201`/`200`/`204`), publicación desde un `Workflow` real + `AuditLog`, instalación creando `Workflow` real + bloqueo **`429 Too Many Requests`** al alcanzar `max_active_workflows`, ciclo Export → Import JSON, y aislamiento RLS estricto entre `tenant` y `second_tenant` (`404`).
+- [x] Verificación obligatoria **0 errores / 0 warnings**:
+  - Backend: `cd backend && .venv/bin/ruff check . && .venv/bin/pytest tests/unit -v && .venv/bin/pytest tests/integration --collect-only -q` (chequeo `py_compile`/AST/estilo estático ejecutado en local ante ausencia de `.venv`; CI ejecuta la suite completa).
   - Frontend: `cd frontend && npm ci --dry-run && npm run typecheck && npm run lint && NODE_ENV=production npm run build && npx tsx --test src/lib/mock-backend.test.ts` → **0 errores y 0 warnings**.
-- [ ] Documentación: marcar ítems en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md`, y commit selectivo en `feat/fase-3c-template-marketplace`.
+- [x] Documentación: marcar ítems en `docs/PROJECT_STATUS.md`, añadir entrada en **Bitácora de Avances**, actualizar `README.md`, y commit selectivo en `feat/fase-3c-template-marketplace`.
 
 ---
 
@@ -400,6 +437,33 @@
 ---
 
 ## Bitácora de Avances (Delivery Log)
+
+### 2026-12-15 — Auditoría y Corrección de Fase 3C + Cola de Fase 3D (`feat/fase-3c-template-marketplace`, Auditor)
+- **Contexto:** Auditoría línea por línea de `6dd62e2` (`feat/fase-3c-template-marketplace`, 22 archivos sobre `origin/main` `fecf7b3`), verificación de la integridad de Fase 3B mergeada (`git diff 37185ef fecf7b3` vacío) y contraste de los resultados reportados por el programador.
+- **Hallazgos y correcciones aplicadas (`INC-019`):**
+  1. `backend/tests/integration/test_fase3c_e2e.py`: corregido endpoint inexistente `PATCH /api/v1/orgs/quotas` → `PATCH /api/v1/observability/quotas` (habría fallado con `404` en GitHub Actions CI) y añadidas aserciones E2E para rechazo `422` de metadatos no-string y secretos en la raíz de `template`.
+  2. `backend/app/services/marketplace_service.py` y `frontend/src/lib/mock-backend.ts`: en `import_template_json` / `POST /marketplace/templates/import`, aplicado `validate_no_embedded_secrets` (y `validateMarketplaceSecrets`) sobre todo el diccionario `template` (bloqueando secretos externos fuera de `definition`), exigido `str` estricto sin coerción silenciosa para `name`/`slug`/`description`/`category`/`trigger_type`/`version` y `dict` para `definition`.
+  3. `backend/tests/unit/test_fase3c_marketplace.py` y `frontend/src/lib/mock-backend.test.ts`: añadidas pruebas de regresión para `name` no-string, `slug` numérico y clave secreta en metadatos raíz de `template`.
+  4. `frontend/src/app/(operativo)/workflows/marketplace/page.tsx`: añadido estado `previewError` visible dentro del modal de vista previa/exportación al fallar **Instalar flujo** (`429`/`403`), reseteo de banners/modales al cambiar `currentOrganization?.id`, reseteo completo de campos al abrir `openPublishModal`, y validación de límite de 512 KiB + limpieza de `input.value` en `handleImportFile`.
+  5. **Contraste de resultados del programador:** el checklist no fue recortado ni automarcado, no hubo artefactos de preview filtrados (`bun.lock`, `metadata.json`, `"workspaces"`) y los checks de frontend/AST reportados se confirmaron; no obstante, al no contar con `.venv`/PostgreSQL locales, el desajuste de ruta `/orgs/quotas` en el test E2E pasó inadvertido hasta la auditoría.
+- **Verificación ejecutada:**
+  - Frontend: `npm --prefix frontend ci --dry-run`, `npm --prefix frontend run typecheck`, `npm --prefix frontend run lint`, `NODE_ENV=production npm --prefix frontend run build` (**0 errores, 0 warnings**, 20/20 rutas) y `npx --prefix frontend tsx --test frontend/src/lib/mock-backend.test.ts` (**8/8 passed**), más inspección en Chromium (`playwright-cli`) sobre `/workflows/marketplace`.
+  - Backend: parseo AST y chequeos estáticos (longitud `<= 100`, espacios finales, EOF) en todos los archivos Python de Fase 3C → **0 errores** (sin `.venv`/PostgreSQL en este contenedor; GitHub Actions CI ejecuta `ruff check .` y `pytest -v`).
+- **Siguiente paso recomendado:** Ejecutar `git push -u origin feat/fase-3c-template-marketplace`, abrir PR contra `main`, confirmar CI verde, mergear y lanzar **Fase 3D (`feat/fase-3d-audit-compliance-ops`)**.
+
+### 2026-12-15 — Implementación de Fase 3C: Marketplace Interno de Plantillas de Workflows (`feat/fase-3c-template-marketplace`)
+- **Contexto:** Rama `feat/fase-3c-template-marketplace` creada desde `origin/main` (`fecf7b3`, post-merge de Fase 3B). Implementación completa de las Partes 1–5 de Fase 3C respetando `INC-001` a `INC-018`.
+- **Archivos creados/modificados:**
+  1. `backend/app/db/models/marketplace.py`, `backend/app/db/models/__init__.py`, `backend/app/db/rls.py`, `backend/alembic/versions/0005_workflow_templates.py`: Modelo `WorkflowTemplate` (`OrgScopedMixin`, `TimestampMixin`, `UniqueConstraint("org_id", "slug")`, categorías `operations|engineering|erp|alerts|custom`, JSONB `tags`/`definition`/`required_integrations`, `install_count`, `created_by`), inclusión de `"workflow_templates"` en `RLS_TABLES` y migración idempotente `0005` (`down_revision = "0004"`, `_table_exists()`, `GRANT`, `FORCE ROW LEVEL SECURITY` y `downgrade()`).
+  2. `backend/app/services/quota_service.py`, `backend/app/services/marketplace_service.py`, `backend/app/services/__init__.py`: Alias `"active_workflows"` → `"workflows"` en `QuotaService` y `MarketplaceService` (`from __future__ import annotations`): catálogo unificado (`system` + `organization` con filtro explícito `org_id`), validación de DAG acíclico (`WorkflowDefinition`), rechazo estricto de secretos embebidos (`secret`/`api_key`/`access_token`/`password` e inline tokens preservando `{{...}}`), `create_template`, `publish_from_workflow`, `update_template` (`INC-011` JSONB nuevo), `delete_template` (`INC-013`), `install_template` con verificación `QuotaService.check_quota("active_workflows")` (`429`), incremento de `install_count`, `export_template_json` / `import_template_json` (`schema_version: "1.0"`, límite 512 KiB) y `record_audit(...)`.
+  3. `backend/app/schemas/marketplace.py`, `backend/app/schemas/__init__.py`, `backend/app/api/v1/marketplace.py`, `backend/app/api/v1/router.py`: Los 9 endpoints REST bajo `/api/v1/marketplace` con RBAC (`get_tenant_context` + guarda `ADMIN`/`OWNER` en `include_unpublished`, `require_member` en `/install`, `require_admin` en `POST`/`from-workflow`/`PATCH`/`DELETE`/`import`).
+  4. `frontend/src/lib/types.ts`, `frontend/src/lib/api-client.ts`, `frontend/src/components/layout/Sidebar.tsx`, `frontend/src/app/(operativo)/workflows/page.tsx`, `frontend/src/app/(operativo)/workflows/marketplace/page.tsx`, `frontend/src/lib/mock-backend.ts`, `frontend/src/lib/mock-backend.test.ts`: Vista `/workflows/marketplace` con Tailwind v3.4 (`backdrop-blur-sm`), navegación con `useRouter().push(...)`, `API_BASE` default `"http://localhost:8000"`, manejo limpio de `403`/`429`, publicación desde workflow existente, export/import JSON validado (`typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)`) y soporte completo en mock backend.
+  5. `backend/tests/unit/test_fase3c_marketplace.py` y `backend/tests/integration/test_fase3c_e2e.py`: Pruebas unitarias y E2E/RLS (RBAC `VIEWER`/`MEMBER`/`ADMIN`/`OWNER`, `AuditLog`, `429` de cuota, ciclo Export→Import, rechazo de ciclos/secretos y aislamiento multi-tenant `404`).
+- **Verificación ejecutada:**
+  - Frontend: `npm --prefix frontend ci --dry-run`, `npm --prefix frontend run typecheck`, `npm --prefix frontend run lint`, `NODE_ENV=production npm --prefix frontend run build` (**0 errores, 0 warnings**, 20/20 rutas incluyendo `○ /workflows/marketplace`) y `npx --prefix frontend tsx --test frontend/src/lib/mock-backend.test.ts` (**8/8 passed**).
+  - UI en navegador (Chromium vía `playwright-cli` en `http://localhost:3000`): login admin, navegación a `/workflows/marketplace`, exportación JSON, instalación de flujo con redirección `/workflows/[id]`, validación de rechazo de array JSON en modal de importación y viewport móvil `390x844` con **0 errores y 0 warnings de consola**.
+  - Backend: `python3 -m py_compile` + parseo AST + validación de longitud `<= 100` y espacios finales sobre los archivos Python nuevos/modificados (`0 errores`). No se pudieron ejecutar `.venv/bin/ruff` ni `.venv/bin/pytest` en este contenedor por ausencia de `.venv` y PostgreSQL/Redis locales; GitHub Actions CI ejecuta la suite completa.
+- **Siguiente paso recomendado:** Abrir PR de `feat/fase-3c-template-marketplace` contra `main` para validar `ruff check .`, `pytest tests/unit -v` y `pytest tests/integration` en CI con PostgreSQL 16 + Redis 7.
 
 ### 2026-12-15 — Auditoría y Corrección de Fase 3B + Cola de Fase 3C (`feat/fase-3b-billing-sso`, Auditor)
 - **Contexto:** Auditoría línea por línea de `c4c8dab` (`feat/fase-3b-billing-sso`, 35 archivos sobre `origin/main` `50bbc4c`) cubriendo RLS, RBAC, Vault AES-256-GCM, webhooks Stripe/DLQ, flujo OIDC/SSRF, rediseño del frontend y pruebas unitarias/E2E.

@@ -19,6 +19,7 @@ from app.db.models.integration import (
     Provider,
     PushSubscription,
 )
+from app.db.models.marketplace import TEMPLATE_CATEGORIES, TemplateCategory, WorkflowTemplate
 from app.db.models.notification import CHANNELS, Channel, DeliveryStatus, Notification
 from app.db.models.organization import PLAN_NAMES, Membership, Organization, Plan
 from app.db.models.sandbox import SANDBOX_STATUSES, SandboxRun, SandboxStatus
@@ -60,6 +61,7 @@ __all__ = [
     "SUBSCRIPTION_STATUSES",
     "TASK_PRIORITIES",
     "TASK_STATUSES",
+    "TEMPLATE_CATEGORIES",
     "TRIGGER_TYPES",
     "WEBHOOK_DELIVERY_PROVIDERS",
     "WEBHOOK_DELIVERY_STATUSES",
@@ -92,6 +94,7 @@ __all__ = [
     "Task",
     "TaskPriority",
     "TaskStatus",
+    "TemplateCategory",
     "TriggerType",
     "User",
     "WebhookDelivery",
@@ -99,4 +102,5 @@ __all__ = [
     "Workflow",
     "WorkflowRun",
     "WorkflowRunStep",
+    "WorkflowTemplate",
 ]

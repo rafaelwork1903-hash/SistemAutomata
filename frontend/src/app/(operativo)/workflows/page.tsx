@@ -31,6 +31,7 @@ import {
   PlusCircle,
   Edit,
   Save,
+  Store,
   type LucideIcon,
 } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
@@ -194,6 +195,12 @@ function WorkflowsContent() {
             placeholder="Nombre del flujo…"
             className="input w-48"
           />
+          <Link
+            href="/workflows/marketplace"
+            className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-sm font-medium text-slate-200 hover:border-accent-cyan/50 hover:bg-surface-overlay transition-colors"
+          >
+            <Store className="h-4 w-4 text-accent-cyan" /> Marketplace
+          </Link>
           <button
             onClick={() => setOpenTemplate(true)}
             className="flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-white hover:bg-accent-hover"

@@ -31,7 +31,15 @@ QUOTA_RESOURCE_MAP: dict[str, str] = {
     "workflows": "max_active_workflows",
 }
 
-QuotaResource = Literal["agent_runs", "llm_tokens", "sandbox_runs", "workflows"]
+QuotaResource = Literal["agent_runs", "llm_tokens", "sandbox_runs", "workflows", "active_workflows"]
+
+_QUOTA_RESOURCE_ALIASES: dict[str, str] = {
+    "active_workflows": "workflows",
+}
+
+
+def _normalize_quota_resource(resource: str) -> str:
+    return _QUOTA_RESOURCE_ALIASES.get(resource, resource)
 
 
 class QuotaValidationError(ValueError):
@@ -246,6 +254,7 @@ class QuotaService:
             target_org_id = self._resolve_org_id(org_id_or_resource)
             target_resource = resource
 
+        target_resource = _normalize_quota_resource(target_resource)
         quota_key = QUOTA_RESOURCE_MAP.get(target_resource)
         if quota_key is None:
             raise QuotaValidationError(f"Unknown quota resource: {target_resource}")
@@ -272,12 +281,13 @@ class QuotaService:
     ) -> None:
         """Validate multiple quota resources in a single usage query pass."""
         target_org_id = self._resolve_org_id(org_id)
-        for res in resources:
+        normalized = [_normalize_quota_resource(res) for res in resources]
+        for res in normalized:
             if res not in QUOTA_RESOURCE_MAP:
                 raise QuotaValidationError(f"Unknown quota resource: {res}")
 
         summary = await self.get_org_usage_and_quotas(target_org_id, now=now)
-        for res in resources:
+        for res in normalized:
             quota_key = QUOTA_RESOURCE_MAP[res]
             limit = int(summary["quotas"][quota_key])
             used = int(summary["usage"][res])
