@@ -132,5 +132,20 @@ class GitHubConnector(BaseConnector):
             json={"title": title, "head": head, "base": base, "body": body, "draft": draft},
         )
 
+    async def list_workflow_runs(
+        self,
+        owner: str,
+        repo: str,
+        *,
+        status: str | None = "failure",
+        per_page: int = 10,
+    ) -> ConnectorResult:
+        """List recent GitHub Actions workflow runs for ``owner/repo``."""
+        api_path = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/actions/runs"
+        params: dict[str, Any] = {"per_page": max(1, min(int(per_page), 50))}
+        if status:
+            params["status"] = status
+        return await self.get(api_path, params=params)
+
 
 __all__ = ["GitHubConnector"]

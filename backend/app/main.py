@@ -12,6 +12,7 @@ from app.core.observability import (
     register_observability_routes_and_middleware,
     setup_observability,
 )
+from app.core.rate_limit import register_rate_limit_middleware
 from app.db.session import dispose_engine
 
 logging.basicConfig(
@@ -36,6 +37,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+register_rate_limit_middleware(app)
+register_observability_routes_and_middleware(app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins or ["*"],
@@ -43,7 +46,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-register_observability_routes_and_middleware(app)
 
 app.include_router(api_router)
 

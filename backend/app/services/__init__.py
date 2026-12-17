@@ -53,6 +53,11 @@ from app.services.sandbox_service import (
     SandboxUnavailableError,
     SandboxValidationError,
 )
+from app.services.sentinel_service import (
+    DEFAULT_SENTINEL_CONFIG,
+    SentinelService,
+    normalize_sentinel_config,
+)
 from app.services.sso_service import (
     SSOError,
     SSOForbiddenDomainError,
@@ -68,6 +73,7 @@ from app.services.watchdog import Watchdog
 __all__ = [
     "DEFAULT_QUOTAS",
     "DEFAULT_RETENTION_DAYS",
+    "DEFAULT_SENTINEL_CONFIG",
     "MAX_RETENTION_DAYS",
     "MIN_RETENTION_DAYS",
     "OAUTH_PROVIDERS",
@@ -103,11 +109,13 @@ __all__ = [
     "SandboxService",
     "SandboxUnavailableError",
     "SandboxValidationError",
+    "SentinelService",
     "StripeSignatureError",
     "TaskOrchestrator",
     "Watchdog",
     "is_quiet_hours_active",
     "normalize_channels_enabled",
+    "normalize_sentinel_config",
     "parse_hhmm",
     "record_audit",
     "resolve_org_retention_days",

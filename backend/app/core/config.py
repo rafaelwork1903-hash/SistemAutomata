@@ -114,6 +114,11 @@ class Settings(BaseSettings):
     fcm_server_key: str = ""
     default_audit_retention_days: int = 0
 
+    # --- Rate Limiting API Multi-Tenant (Fase 4A) ---
+    rate_limit_enabled: bool = True
+    rate_limit_requests_per_minute: int = 120
+    rate_limit_auth_per_minute: int = 20
+
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() == "production"

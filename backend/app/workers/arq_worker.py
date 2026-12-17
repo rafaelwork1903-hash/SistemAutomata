@@ -37,6 +37,7 @@ from app.services.audit_query_service import AuditQueryService, resolve_org_rete
 from app.services.digest_service import DigestService
 from app.services.notification_router import NotificationRouter
 from app.services.quota_service import extract_run_tokens
+from app.services.sentinel_service import SentinelService
 from app.services.watchdog import Watchdog
 from app.services.webhook_dlq import WebhookDLQService
 from app.workflows.dag_engine import DAGEngine
@@ -245,6 +246,11 @@ async def audit_retention_sweep(ctx: dict[str, Any]) -> dict[str, int]:
     }
 
 
+async def sentinel_sweep(ctx: dict[str, Any]) -> dict[str, int]:
+    """Periodic cron: run proactive Sentinel analysis for enabled organizations."""
+    return await SentinelService.run_scheduled_sweep()
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     logger.info("ARQ worker starting (redis=%s)", settings.redis_url)
 
@@ -264,6 +270,7 @@ class WorkerSettings:
         webhook_dlq_sweep,
         digest_sweep,
         audit_retention_sweep,
+        sentinel_sweep,
     ]
     cron_jobs: ClassVar[list] = [
         cron(watchdog_sweep, minute={0, 10, 20, 30, 40, 50}, run_at_startup=False),
@@ -274,6 +281,7 @@ class WorkerSettings:
         ),
         cron(digest_sweep, minute={0}, run_at_startup=False),
         cron(audit_retention_sweep, hour={3}, minute={15}, run_at_startup=False),
+        cron(sentinel_sweep, minute={0, 15, 30, 45}, run_at_startup=False),
     ]
     redis_settings = RedisSettings.from_dsn(settings.redis_url)
     timezone = UTC
@@ -307,6 +315,7 @@ __all__ = [
     "audit_retention_sweep",
     "digest_sweep",
     "enqueue_job",
+    "sentinel_sweep",
     "watchdog_sweep",
     "webhook_dlq_sweep",
     "workflow_run_execute",

@@ -72,8 +72,10 @@ def database():
 @pytest.fixture
 async def client(database):
     """Async API client bound to the FastAPI app."""
+    from app.core.rate_limit import default_rate_limiter
     from app.main import app
 
+    await default_rate_limiter.reset()
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url=TEST_BASE_URL) as test_client:
         yield test_client

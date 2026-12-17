@@ -217,6 +217,26 @@ FCM_SERVER_KEY=
 DEFAULT_AUDIT_RETENTION_DAYS=0
 ```
 
+### Agente Centinela Proactivo y Rate Limiting API por Tenant (Fase 4A)
+
+La plataforma incorpora monitoreo proactivo programado por organización (**Centinela**) y limitación de tasa multi-tenant en ventana deslizante:
+
+- **Agente Centinela Proactivo (`SentinelService`, `sentinel_sweep` en ARQ):**
+  - Configurado en `Organization.settings["sentinel"]` (`enabled`, `monitor_dlq`, `monitor_blocked_tasks`, `monitor_failed_runs`, `monitor_github_ci`, `auto_launch_agent`, `cooldown_minutes` `15..1440`).
+  - Barrido periódico cada 15 minutos (`minute={0, 15, 30, 45}`, `timezone = UTC`) en `tenant_session(org_id)` inspeccionando webhooks en `dead_letter`, corridas fallidas (`AgentRun`/`WorkflowRun`), tareas bloqueadas/vencidas y fallos recientes de CI en GitHub (cuando la integración está conectada, sin exponer tokens).
+  - Deduplicación de alertas por `cooldown_minutes`, despacho a `OWNER`/`ADMIN` vía `NotificationRouter` respetando horarios silenciosos, auditoría (`sentinel.config_updated`, `sentinel.alert_triggered`, `sentinel.agent_launched`) y **contrato Linear estricto** en `auto_launch_agent`: únicamente lanza un `AgentRun` sobre tareas con `assignee_type == "agent"` y `agent_label_authorized == True`.
+  - Endpoints admin (`require_admin`): `GET /api/v1/orgs/sentinel/config`, `PATCH /api/v1/orgs/sentinel/config`, `POST /api/v1/orgs/sentinel/run` y vista web `/settings/sentinel`.
+- **Rate Limiting Multi-Tenant (`RateLimitMiddleware`):**
+  - Middleware ASGI puro respaldado por Redis (`ZSET` sliding window con script Lua atómico y fallback thread-safe en memoria) aplicando límites diferenciados para endpoints de autenticación (`/api/v1/auth*`, `/api/v1/sso/*`) por IP y endpoints API por `org_id` del tenant.
+  - Devuelve `429 Too Many Requests` con cabeceras `Retry-After` y `X-RateLimit-Remaining`, excluyendo `/health` y `/metrics`.
+
+Configuración en `.env`:
+```bash
+RATE_LIMIT_ENABLED=true
+RATE_LIMIT_REQUESTS_PER_MINUTE=120
+RATE_LIMIT_AUTH_PER_MINUTE=20
+```
+
 ## Desarrollo del backend en local (sin Docker)
 
 ```bash

@@ -45,6 +45,9 @@ import type {
   SandboxExecPayload,
   SandboxRun,
   SandboxRunList,
+  SentinelConfig,
+  SentinelConfigUpdatePayload,
+  SentinelRunSummary,
   Task,
   TaskList,
   TokenPair,
@@ -611,6 +614,18 @@ export const api = {
     request<AuditRetentionPolicy>("/api/v1/audit/retention", {
       method: "PATCH",
       body: JSON.stringify({ retention_days: retentionDays }),
+    }),
+
+  // ---------- Proactive Sentinel (Fase 4A) ----------
+  getSentinelConfig: () => request<SentinelConfig>("/api/v1/orgs/sentinel/config"),
+  updateSentinelConfig: (body: SentinelConfigUpdatePayload) =>
+    request<SentinelConfig>("/api/v1/orgs/sentinel/config", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  runSentinelNow: () =>
+    request<SentinelRunSummary>("/api/v1/orgs/sentinel/run", {
+      method: "POST",
     }),
 };
 

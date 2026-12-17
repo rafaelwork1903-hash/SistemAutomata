@@ -286,3 +286,25 @@
   1. **Selectores con modo `"custom"` explícito:** cuando un `<select>` controlado ofrece un modo `"Personalizado"` junto a preajustes fijos, mantener un estado booleano dedicado (`isCustom...`) o actualizar el input ligado en el `onChange` de `"custom"` para evitar que el componente controlado rebote al preajuste previo.
   2. **Paridad de adaptadores `_notifier` de `AgentRuntime`:** cualquier punto que instancie `AgentRuntime` (`agents.py`, `approvals.py`, `arq_worker.py`) debe mapear `event == "approval_requested"` a `category="approval"` y canales `["in_app", "push", "slack", "email"]`.
   3. **Paridad de simulación en `mock-backend.ts`:** todo endpoint de prueba o despacho (`/notifications/test`) debe reflejar las mismas reglas de supresión (`channel_disabled`, `quiet_hours_active`) que el router real del backend.
+
+---
+
+## INC-022 — Crashes en tests CI de Fase 4A (`worker.cron_jobs` como `dict` y `status` ignorado en `TaskCreate`), spoofing de `X-Org-ID` en Rate Limiting, lanzamiento de agentes en tareas sanas y sobrescritura de borradores en `/settings/sentinel` (2026-12-16)
+
+- **Síntoma:** Durante la auditoría línea por línea de **Fase 4A** (`feat/fase-4a-sentinel-ratelimit`) se detectaron 6 fallos reales en backend, tests CI y frontend:
+  1. **Fallo garantizado en CI en `backend/tests/unit/test_fase4a_sentinel_ratelimit.py`:** `test_arq_worker_registers_sentinel_sweep_with_utc` indexaba `worker.cron_jobs` como `dict` (`worker.cron_jobs[sentinel_sweep.__name__]`) e invocaba `arq.cron.calculate_next(job.next_run, dt)`. En ARQ (`arq>=0.26.1`), `worker.cron_jobs` es una `list[CronJob]` y el siguiente disparo se calcula mediante el método `job.calculate_next(dt)` (actualizando `job.next_run`).
+  2. **Fallo garantizado en CI en `backend/tests/integration/test_fase4a_e2e.py`:** el test enviaba `"status": "blocked"` a `POST /api/v1/tasks`, pero el schema real `TaskCreate` (`backend/app/schemas/task.py`) no define el campo `status` y Pydantic lo descarta silenciosamente dejando las 3 tareas en `"todo"`, haciendo fallar `assert s1["blocked_tasks"] == 3` (`0 == 3`).
+  3. **Spoofing de cuota cross-tenant, bucket auth demasiado amplio y crecimiento ilimitado en memoria en `backend/app/core/rate_limit.py`:**
+     - `_extract_tenant_identifier` aceptaba la cabecera no autenticada `X-Org-ID` cuando no había JWT válido, permitiendo evadir el límite por IP con UUIDs aleatorios o agotar la cuota `org:{uuid}` de otro tenant (DoS cross-tenant).
+     - `path.startswith("/api/v1/auth") or path.startswith("/api/v1/sso/")` incluía endpoints autenticados de uso normal (`/api/v1/auth/me`, `/api/v1/auth/me/orgs`, `/api/v1/sso/config`) dentro del bucket estricto `20/min` por IP.
+     - `_memory_windows` en fallback local nunca purgaba claves expiradas.
+  4. **Lanzamiento proactivo sobre tareas sanas y alertas perpetuas de CI antiguo en `backend/app/services/sentinel_service.py` (y `mock-backend.ts`):**
+     - Cuando `candidate_tasks` estaba vacío (0 tareas bloqueadas/vencidas), `_auto_launch_authorized_tasks` ejecutaba un fallback que consultaba **todas** las tareas abiertas autorizadas (`status not in (DONE, CANCELLED)`), lanzando agentes sobre tareas `"todo"` completamente sanas.
+     - `_check_github_ci` no filtraba por `lookback_cutoff`, generando alertas recurrentes para runs fallidos antiguos; además `mock-backend.ts` comparaba `due_at` lexicográficamente (`t.due_at < now`) en lugar de `Date.parse(...) < nowMs`, y `orgs.py` no traducía `LookupError` a `HTTP 404`.
+  5. **Sobrescritura de cambios sin guardar en `/settings/sentinel` (`INC-020`):** pulsar **"Ejecutar análisis ahora"** llamaba a `loadConfig(true)`, lo que ejecutaba `setForm(formFromConfig(cfg))` y borraba los borradores locales del usuario.
+- **Regla preventiva obligatoria:**
+  1. **Contrastar schemas Pydantic reales y API ARQ antes de cerrar tests:** verificar que cada campo enviado en tests E2E exista en el schema `Create`/`Update` correspondiente (ej. cambiar `status` de tareas mediante `PATCH /api/v1/tasks/{id}`) y replicar el patrón validado de `test_fase2a_dlq_digest.py` (`job.calculate_next(now)` sobre `worker.cron_jobs` como lista).
+  2. **Rate limiting autenticado únicamente con identidad verificada:** jamás derivar la clave de cuota de un tenant desde cabeceras controladas por el cliente (`X-Org-ID`); usar solo claims de JWT verificado criptográficamente (con fallback `ip:{client_ip}`), restringir el bucket estricto de auth a rutas públicas de credenciales/handshake SSO (`/login`, `/register`, `/refresh`, `/sso/*/authorize`, `/sso/*/callback`) y podar diccionarios de fallback en memoria.
+  3. **Acotar escalado automático del Centinela a anomalías activas:** `auto_launch_agent` solo puede disparar corridas sobre tareas explícitamente bloqueadas o vencidas (`status == "blocked"` o `due_at < now`) dentro de la ventana, y `_check_github_ci` debe filtrar runs antiguos con `lookback_cutoff`.
+  4. **Preservar borradores del formulario tras acciones secundarias (`INC-020`):** al refrescar métricas/timestamps tras **"Ejecutar análisis ahora"**, actualizar `config` sin pisar `form` (`preserveForm = true`).
+

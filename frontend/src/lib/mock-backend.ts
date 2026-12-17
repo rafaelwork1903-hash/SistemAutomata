@@ -35,6 +35,9 @@ import type {
   SSOProtocol,
   SandboxRun,
   SandboxStatus,
+  SentinelConfig,
+  SentinelFindingItem,
+  SentinelRunSummary,
   SubscriptionStatus,
   Task,
   TaskPriority,
@@ -1043,6 +1046,28 @@ function normalizeMockDigestConfig(org: OrganizationRead): DigestConfig {
   return { enabled, frequency, channels, last_sent_at: lastSent };
 }
 
+function normalizeMockSentinelConfig(org: OrganizationRead): SentinelConfig {
+  const settings = asObj(org.settings);
+  const raw = asObj(settings.sentinel);
+  const cooldownRaw = raw.cooldown_minutes;
+  const cooldown =
+    typeof cooldownRaw === "number" && Number.isInteger(cooldownRaw)
+      ? Math.min(1440, Math.max(15, cooldownRaw))
+      : 60;
+  return {
+    enabled: raw.enabled === true,
+    monitor_dlq: raw.monitor_dlq !== false,
+    monitor_blocked_tasks: raw.monitor_blocked_tasks !== false,
+    monitor_failed_runs: raw.monitor_failed_runs !== false,
+    monitor_github_ci: raw.monitor_github_ci === true,
+    auto_launch_agent: raw.auto_launch_agent === true,
+    cooldown_minutes: cooldown,
+    last_run_at: typeof raw.last_run_at === "string" && raw.last_run_at ? raw.last_run_at : null,
+    last_alert_at:
+      typeof raw.last_alert_at === "string" && raw.last_alert_at ? raw.last_alert_at : null,
+  };
+}
+
 function getCallerRole(store: MockBackendStore, orgId: string, userId: string): Role {
   const membership = [...store.memberships.values()].find(
     (m) => m.org_id === orgId && m.user_id === userId,
@@ -1548,6 +1573,314 @@ export function dispatchApiRequest(
             })),
           },
         };
+      }
+    }
+
+    if (seg[1] === "sentinel") {
+      const role = getCallerRole(store, orgId, session.userId);
+      if (role !== "OWNER" && role !== "ADMIN") {
+        return { status: 403, body: { detail: "Requires role ADMIN or higher" } };
+      }
+      const org = store.organizations.get(orgId);
+      if (!org) return { status: 404, body: { detail: "Organización no encontrada." } };
+
+      if (seg[2] === "config" && seg.length === 3) {
+        if (method === "GET") {
+          return { status: 200, body: normalizeMockSentinelConfig(org) };
+        }
+        if (method === "PATCH") {
+          const allowedKeys = new Set([
+            "enabled",
+            "monitor_dlq",
+            "monitor_blocked_tasks",
+            "monitor_failed_runs",
+            "monitor_github_ci",
+            "auto_launch_agent",
+            "cooldown_minutes",
+          ]);
+          for (const key of Object.keys(body)) {
+            if (!allowedKeys.has(key)) {
+              return { status: 422, body: { detail: `Extra inputs are not permitted: ${key}` } };
+            }
+          }
+          const current = normalizeMockSentinelConfig(org);
+          const next = { ...current };
+          for (const boolKey of [
+            "enabled",
+            "monitor_dlq",
+            "monitor_blocked_tasks",
+            "monitor_failed_runs",
+            "monitor_github_ci",
+            "auto_launch_agent",
+          ] as const) {
+            if (body[boolKey] !== undefined && body[boolKey] !== null) {
+              if (typeof body[boolKey] !== "boolean") {
+                return { status: 422, body: { detail: `${boolKey} must be a boolean` } };
+              }
+              next[boolKey] = body[boolKey] as boolean;
+            }
+          }
+          if (body.cooldown_minutes !== undefined && body.cooldown_minutes !== null) {
+            const rawCd = body.cooldown_minutes;
+            if (typeof rawCd !== "number" || !Number.isInteger(rawCd) || rawCd < 15 || rawCd > 1440) {
+              return {
+                status: 422,
+                body: { detail: "cooldown_minutes must be an integer between 15 and 1440" },
+              };
+            }
+            next.cooldown_minutes = rawCd;
+          }
+
+          const prevSentinel = asObj(asObj(org.settings).sentinel);
+          org.settings = {
+            ...asObj(org.settings),
+            sentinel: { ...prevSentinel, ...next },
+          };
+          recordMockAudit(store, {
+            orgId,
+            actorUserId: session.userId,
+            actorType: "user",
+            action: "sentinel.config_updated",
+            resourceType: "organization",
+            resourceId: org.id,
+            data: {
+              enabled: next.enabled,
+              monitor_dlq: next.monitor_dlq,
+              monitor_blocked_tasks: next.monitor_blocked_tasks,
+              monitor_failed_runs: next.monitor_failed_runs,
+              monitor_github_ci: next.monitor_github_ci,
+              auto_launch_agent: next.auto_launch_agent,
+              cooldown_minutes: next.cooldown_minutes,
+            },
+          });
+          return { status: 200, body: normalizeMockSentinelConfig(org) };
+        }
+      }
+
+      if (seg[2] === "run" && seg.length === 3 && method === "POST") {
+        const cfg = normalizeMockSentinelConfig(org);
+        const now = nowIso();
+        const nowMs = Date.now();
+        const findings: SentinelFindingItem[] = [];
+        let dlqDeadLetters = 0;
+        let failedAgentRuns = 0;
+        let failedWorkflowRuns = 0;
+        let blockedTasks = 0;
+        let overdueTasks = 0;
+        const candidateTasks: Task[] = [];
+
+        if (cfg.monitor_dlq) {
+          const dlqs = [...store.webhookDeliveries.values()].filter(
+            (d) => d.org_id === orgId && d.status === "dead_letter",
+          );
+          dlqDeadLetters = dlqs.length;
+          for (const d of dlqs) {
+            findings.push({
+              category: "dlq",
+              resource_id: d.id,
+              title: `Webhook ${d.provider}/${d.event_type} en dead-letter`,
+              detail: d.last_error,
+            });
+          }
+        }
+
+        if (cfg.monitor_failed_runs) {
+          const failedAgents = [...store.agentRuns.values()].filter(
+            (r) => r.org_id === orgId && r.status === "failed",
+          );
+          failedAgentRuns = failedAgents.length;
+          for (const r of failedAgents) {
+            findings.push({
+              category: "failed_run",
+              resource_id: r.id,
+              title: `Corrida de agente fallida (${r.provider}/${r.model})`,
+              detail: r.error,
+            });
+          }
+          const failedWfs = [...store.workflowRuns.values()].filter((wr) => {
+            const wf = store.workflows.get(wr.workflow_id);
+            return wf?.org_id === orgId && wr.status === "failed";
+          });
+          failedWorkflowRuns = failedWfs.length;
+          for (const wr of failedWfs) {
+            findings.push({
+              category: "failed_run",
+              resource_id: wr.id,
+              title: "Ejecución de workflow fallida",
+              detail: wr.error,
+            });
+          }
+        }
+
+        if (cfg.monitor_blocked_tasks) {
+          for (const t of store.tasks.values()) {
+            if (t.org_id !== orgId || t.status === "done" || t.status === "cancelled") continue;
+            const isBlocked = t.status === "blocked";
+            const dueMs = t.due_at ? Date.parse(t.due_at) : Number.NaN;
+            const isOverdue = !Number.isNaN(dueMs) && dueMs < nowMs;
+            if (!isBlocked && !isOverdue) continue;
+            candidateTasks.push(t);
+            if (isBlocked) blockedTasks += 1;
+            else overdueTasks += 1;
+            findings.push({
+              category: "blocked_task",
+              resource_id: t.id,
+              title: `Tarea ${isBlocked ? "bloqueada" : "vencida"}: ${t.title}`,
+              detail: `status=${t.status}, assignee_type=${t.assignee_type}, authorized=${t.agent_label_authorized}`,
+            });
+          }
+        }
+
+        const launchedTaskIds: string[] = [];
+        if (cfg.auto_launch_agent) {
+          const tasksToCheck =
+            candidateTasks.length > 0
+              ? candidateTasks
+              : cfg.monitor_blocked_tasks
+                ? []
+                : [...store.tasks.values()].filter((t) => {
+                    if (
+                      t.org_id !== orgId ||
+                      t.status === "done" ||
+                      t.status === "cancelled" ||
+                      t.assignee_type !== "agent" ||
+                      t.agent_label_authorized !== true
+                    ) {
+                      return false;
+                    }
+                    const dueMs = t.due_at ? Date.parse(t.due_at) : Number.NaN;
+                    return t.status === "blocked" || (!Number.isNaN(dueMs) && dueMs < nowMs);
+                  });
+          for (const t of tasksToCheck) {
+            if (t.assignee_type !== "agent" || t.agent_label_authorized !== true) continue;
+            if (t.status === "done" || t.status === "cancelled") continue;
+            const hasActiveRun = [...store.agentRuns.values()].some(
+              (r) =>
+                r.org_id === orgId &&
+                r.task_id === t.id &&
+                (r.status === "queued" ||
+                  r.status === "planning" ||
+                  r.status === "executing" ||
+                  r.status === "waiting_approval"),
+            );
+            if (hasActiveRun) continue;
+            const runId = makeId();
+            store.agentRuns.set(runId, {
+              id: runId,
+              org_id: orgId,
+              task_id: t.id,
+              status: "queued",
+              provider: "gemini",
+              model: "gemini-2.0-flash",
+              system_prompt: null,
+              goal: `Análisis proactivo Centinela sobre tarea autorizada '${t.title}'`,
+              plan: { requested_by: session.userId },
+              output: {},
+              error: null,
+              token_usage: {},
+              linear_issue_id: t.linear_issue_id,
+              started_at: now,
+              finished_at: null,
+              created_at: now,
+              steps: [],
+            });
+            recordMockAudit(store, {
+              orgId,
+              actorUserId: session.userId,
+              actorType: "system",
+              action: "sentinel.agent_launched",
+              resourceType: "agent_run",
+              resourceId: runId,
+              data: {
+                task_id: t.id,
+                linear_issue_id: t.linear_issue_id,
+                agent_label_authorized: t.agent_label_authorized,
+              },
+            });
+            launchedTaskIds.push(t.id);
+          }
+        }
+
+        const totalFindings = findings.length;
+        const lastAlertMs = cfg.last_alert_at ? Date.parse(cfg.last_alert_at) : Number.NaN;
+        let alertTriggered = false;
+        let deduplicatedCooldown = false;
+        let recipientsCount = 0;
+
+        if (totalFindings > 0) {
+          if (
+            Number.isFinite(lastAlertMs) &&
+            nowMs - lastAlertMs < cfg.cooldown_minutes * 60_000
+          ) {
+            deduplicatedCooldown = true;
+          } else {
+            alertTriggered = true;
+            const recipients = [...store.memberships.values()]
+              .filter((m) => m.org_id === orgId && (m.role === "OWNER" || m.role === "ADMIN"))
+              .map((m) => m.user_id);
+            recipientsCount = recipients.length;
+            for (const uid of recipients) {
+              const pref = store.notificationPreferences.get(`${orgId}:${uid}`);
+              if (pref && pref.channels_enabled.in_app === false) continue;
+              const nid = makeId();
+              store.notifications.set(nid, {
+                id: nid,
+                org_id: orgId,
+                user_id: uid,
+                channel: "in_app",
+                category: "sentinel",
+                title: `Alerta Centinela — ${org.name}`,
+                body: `Centinela [${org.name}]: ${totalFindings} hallazgo(s) detectado(s).`,
+                data: { org_id: orgId, finding_count: totalFindings },
+                source_task_id: null,
+                delivery_status: "delivered",
+                sent_at: now,
+                read_at: null,
+                created_at: now,
+              });
+            }
+            recordMockAudit(store, {
+              orgId,
+              actorUserId: session.userId,
+              actorType: "user",
+              action: "sentinel.alert_triggered",
+              resourceType: "organization",
+              resourceId: org.id,
+              data: { finding_count: totalFindings, recipients: recipientsCount },
+            });
+          }
+        }
+
+        const prevSentinel = asObj(asObj(org.settings).sentinel);
+        org.settings = {
+          ...asObj(org.settings),
+          sentinel: {
+            ...prevSentinel,
+            ...cfg,
+            last_run_at: now,
+            last_alert_at: alertTriggered ? now : cfg.last_alert_at,
+          },
+        };
+
+        const summary: SentinelRunSummary = {
+          org_id: orgId,
+          checked_at: now,
+          enabled: cfg.enabled,
+          dlq_dead_letters: dlqDeadLetters,
+          failed_agent_runs: failedAgentRuns,
+          failed_workflow_runs: failedWorkflowRuns,
+          blocked_tasks: blockedTasks,
+          overdue_tasks: overdueTasks,
+          github_ci_failures: 0,
+          total_findings: totalFindings,
+          agents_launched: launchedTaskIds.length,
+          launched_task_ids: launchedTaskIds,
+          alert_triggered: alertTriggered,
+          deduplicated_cooldown: deduplicatedCooldown,
+          recipients: recipientsCount,
+          findings,
+        };
+        return { status: 200, body: summary };
       }
     }
 

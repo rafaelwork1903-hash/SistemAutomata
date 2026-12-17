@@ -823,3 +823,51 @@ export interface AuditRetentionPolicy {
   retention_days: number;
   auto_purge_enabled: boolean;
 }
+
+export interface SentinelConfig {
+  enabled: boolean;
+  monitor_dlq: boolean;
+  monitor_blocked_tasks: boolean;
+  monitor_failed_runs: boolean;
+  monitor_github_ci: boolean;
+  auto_launch_agent: boolean;
+  cooldown_minutes: number;
+  last_run_at: string | null;
+  last_alert_at: string | null;
+}
+
+export interface SentinelConfigUpdatePayload {
+  enabled?: boolean;
+  monitor_dlq?: boolean;
+  monitor_blocked_tasks?: boolean;
+  monitor_failed_runs?: boolean;
+  monitor_github_ci?: boolean;
+  auto_launch_agent?: boolean;
+  cooldown_minutes?: number;
+}
+
+export interface SentinelFindingItem {
+  category: string;
+  resource_id: string;
+  title: string;
+  detail: string | null;
+}
+
+export interface SentinelRunSummary {
+  org_id: string;
+  checked_at: string;
+  enabled: boolean;
+  dlq_dead_letters: number;
+  failed_agent_runs: number;
+  failed_workflow_runs: number;
+  blocked_tasks: number;
+  overdue_tasks: number;
+  github_ci_failures: number;
+  total_findings: number;
+  agents_launched: number;
+  launched_task_ids: string[];
+  alert_triggered: boolean;
+  deduplicated_cooldown: boolean;
+  recipients: number;
+  findings: SentinelFindingItem[];
+}

@@ -18,10 +18,14 @@ from app.schemas import (
     OrganizationCreate,
     OrganizationRead,
     OrganizationUpdate,
+    SentinelConfigRead,
+    SentinelConfigUpdate,
+    SentinelRunSummaryRead,
 )
 from app.schemas.organization import DEFAULT_DIGEST_CHANNELS
 from app.services.audit_service import record_audit
 from app.services.digest_service import DigestService
+from app.services.sentinel_service import SentinelService
 
 router = APIRouter(prefix="/orgs", tags=["organizations"])
 
@@ -159,6 +163,48 @@ async def send_org_digest(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get("/sentinel/config", response_model=SentinelConfigRead)
+async def get_sentinel_config(
+    context: TenantContext = Depends(require_admin),
+) -> SentinelConfigRead:
+    """Return normalized proactive Sentinel settings for the current organization."""
+    service = SentinelService(context.session, context.org_id)
+    try:
+        return SentinelConfigRead(**await service.get_config())
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.patch("/sentinel/config", response_model=SentinelConfigRead)
+async def update_sentinel_config(
+    payload: SentinelConfigUpdate,
+    context: TenantContext = Depends(require_admin),
+) -> SentinelConfigRead:
+    """Update proactive Sentinel settings and record an AuditLog event."""
+    service = SentinelService(context.session, context.org_id)
+    try:
+        updated = await service.update_config(
+            payload.model_dump(exclude_unset=True),
+            actor_user_id=context.user_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return SentinelConfigRead(**updated)
+
+
+@router.post("/sentinel/run", response_model=SentinelRunSummaryRead)
+async def run_sentinel_now(
+    context: TenantContext = Depends(require_admin),
+) -> SentinelRunSummaryRead:
+    """Trigger an immediate Sentinel analysis sweep for the current organization."""
+    service = SentinelService(context.session, context.org_id)
+    try:
+        summary = await service.run_analysis(actor_user_id=context.user_id, force_run=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return SentinelRunSummaryRead(**summary)
 
 
 @router.get("/members", response_model=list[MembershipDetailed])

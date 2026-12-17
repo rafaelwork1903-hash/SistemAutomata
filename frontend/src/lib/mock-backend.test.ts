@@ -785,3 +785,175 @@ test("mock notifications/test enforces disabled channels and active quiet hours"
   assert.equal(byChannel.push.ok, false);
   assert.equal(byChannel.push.detail, "quiet_hours_active");
 });
+
+test("sentinel config validates cooldown/booleans, enforces Linear gate, deduplicates cooldown, and enforces RBAC", () => {
+  const store = createMockBackendStore();
+  const loginRes = call(store, "POST", "auth/login", {
+    body: { email: "admin@sistemautomata.com", password: "password123" },
+  });
+  const token = (loginRes.body as TokenPair).access_token;
+
+  // Defaults + strict validation
+  const defRes = call(store, "GET", "orgs/sentinel/config", { token });
+  assert.equal(defRes.status, 200);
+  assert.equal((defRes.body as { enabled: boolean; cooldown_minutes: number }).enabled, false);
+  assert.equal((defRes.body as { cooldown_minutes: number }).cooldown_minutes, 60);
+
+  assert.equal(
+    call(store, "PATCH", "orgs/sentinel/config", { token, body: { cooldown_minutes: 10 } }).status,
+    422,
+  );
+  assert.equal(
+    call(store, "PATCH", "orgs/sentinel/config", { token, body: { cooldown_minutes: true } }).status,
+    422,
+  );
+  assert.equal(
+    call(store, "PATCH", "orgs/sentinel/config", { token, body: { enabled: "yes" } }).status,
+    422,
+  );
+
+  // Enable Sentinel + auto_launch_agent
+  const patchRes = call(store, "PATCH", "orgs/sentinel/config", {
+    token,
+    body: {
+      enabled: true,
+      monitor_dlq: true,
+      monitor_blocked_tasks: true,
+      monitor_failed_runs: true,
+      auto_launch_agent: true,
+      cooldown_minutes: 30,
+    },
+  });
+  assert.equal(patchRes.status, 200);
+  assert.equal((patchRes.body as { auto_launch_agent: boolean }).auto_launch_agent, true);
+
+  // Create a blocked human task (must NEVER auto-launch) and a blocked authorized agent task
+  const humanBlocked = call(store, "POST", "tasks", {
+    token,
+    body: { title: "Bloqueada humana", status: "blocked", assignee_type: "human" },
+  });
+  assert.equal(humanBlocked.status, 201);
+  const humanTaskId = (humanBlocked.body as Task).id;
+
+  const agentUnauthorized = call(store, "POST", "tasks", {
+    token,
+    body: { title: "Agente sin etiqueta", status: "blocked", assignee_type: "agent" },
+  });
+  assert.equal(agentUnauthorized.status, 201);
+  const unauthTaskId = (agentUnauthorized.body as Task).id;
+
+  const agentAuthorized = call(store, "POST", "tasks", {
+    token,
+    body: { title: "Agente autorizado bloqueado", status: "blocked", assignee_type: "agent" },
+  });
+  assert.equal(agentAuthorized.status, 201);
+  const authTaskId = (agentAuthorized.body as Task).id;
+  call(store, "POST", `tasks/${authTaskId}/authorize-agent`, {
+    token,
+    query: "authorized=true",
+  });
+
+  // First run detects findings (seeded dead_letter + blocked tasks), alerts admins, and launches ONLY authTaskId
+  const run1 = call(store, "POST", "orgs/sentinel/run", { token });
+  assert.equal(run1.status, 200);
+  const s1 = run1.body as {
+    dlq_dead_letters: number;
+    blocked_tasks: number;
+    agents_launched: number;
+    launched_task_ids: string[];
+    alert_triggered: boolean;
+    deduplicated_cooldown: boolean;
+  };
+  assert.ok(s1.dlq_dead_letters >= 1);
+  assert.equal(s1.blocked_tasks, 3);
+  assert.equal(s1.agents_launched, 1);
+  assert.deepEqual(s1.launched_task_ids, [authTaskId]);
+  assert.ok(!s1.launched_task_ids.includes(humanTaskId));
+  assert.ok(!s1.launched_task_ids.includes(unauthTaskId));
+  assert.equal(s1.alert_triggered, true);
+  assert.equal(s1.deduplicated_cooldown, false);
+
+  // Second run within cooldown_minutes deduplicates alert and skips already-active task
+  const run2 = call(store, "POST", "orgs/sentinel/run", { token });
+  assert.equal(run2.status, 200);
+  const s2 = run2.body as {
+    alert_triggered: boolean;
+    deduplicated_cooldown: boolean;
+    agents_launched: number;
+  };
+  assert.equal(s2.alert_triggered, false);
+  assert.equal(s2.deduplicated_cooldown, true);
+  assert.equal(s2.agents_launched, 0);
+
+  // Non-admin receives 403
+  call(store, "POST", "orgs/members", {
+    token,
+    body: { email: "member4a@sistemautomata.com", role: "MEMBER" },
+  });
+  const memberLogin = call(store, "POST", "auth/login", {
+    body: { email: "member4a@sistemautomata.com", password: "password123" },
+  });
+  const memberToken = (memberLogin.body as TokenPair).access_token;
+  assert.equal(call(store, "GET", "orgs/sentinel/config", { token: memberToken }).status, 403);
+  assert.equal(
+    call(store, "PATCH", "orgs/sentinel/config", { token: memberToken, body: { enabled: false } })
+      .status,
+    403,
+  );
+  assert.equal(call(store, "POST", "orgs/sentinel/run", { token: memberToken }).status, 403);
+});
+
+test("sentinel does not auto-launch healthy authorized agent tasks when no blocked or overdue tasks exist", () => {
+  const store = createMockBackendStore();
+  const loginRes = call(store, "POST", "auth/login", {
+    body: { email: "admin@sistemautomata.com", password: "password123" },
+  });
+  const token = (loginRes.body as TokenPair).access_token;
+
+  // Enable Sentinel with auto_launch_agent on a store that has only healthy open tasks
+  assert.equal(
+    call(store, "PATCH", "orgs/sentinel/config", {
+      token,
+      body: {
+        enabled: true,
+        monitor_dlq: false,
+        monitor_blocked_tasks: true,
+        monitor_failed_runs: false,
+        auto_launch_agent: true,
+        cooldown_minutes: 30,
+      },
+    }).status,
+    200,
+  );
+
+  // Clear due_at on seeded tasks and ensure none are blocked
+  for (const task of store.tasks.values()) {
+    task.status = "todo";
+    task.due_at = null;
+  }
+
+  const healthyAgent = call(store, "POST", "tasks", {
+    token,
+    body: { title: "Agente saludable todo", assignee_type: "agent" },
+  });
+  assert.equal(healthyAgent.status, 201);
+  const healthyId = (healthyAgent.body as Task).id;
+  call(store, "POST", `tasks/${healthyId}/authorize-agent`, {
+    token,
+    query: "authorized=true",
+  });
+
+  const run = call(store, "POST", "orgs/sentinel/run", { token });
+  assert.equal(run.status, 200);
+  const summary = run.body as {
+    blocked_tasks: number;
+    overdue_tasks: number;
+    agents_launched: number;
+    launched_task_ids: string[];
+  };
+  assert.equal(summary.blocked_tasks, 0);
+  assert.equal(summary.overdue_tasks, 0);
+  assert.equal(summary.agents_launched, 0);
+  assert.deepEqual(summary.launched_task_ids, []);
+});
+
